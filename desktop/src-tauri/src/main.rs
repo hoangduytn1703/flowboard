@@ -326,11 +326,14 @@ fn main() {
                 .on_new_window(move |url, _features| {
                     // the app's own pages stay in the window; everything else (Facebook, Flow, Muse…) goes to the browser
                     let own = url.host_str() == Some("127.0.0.1") && url.port() == Some(AGENT_PORT);
-                    if own {
+                    // a bare video / file (/media/…, /api/…) is not a page: loading it in the window left no way back
+                    // (1/12) — the UI shows media in its own viewer, so such a link is simply ignored here
+                    let page = own && !url.path().starts_with("/media/") && !url.path().starts_with("/api/");
+                    if page {
                         if let Some(w) = nav.get_webview_window("main") {
                             let _ = w.navigate(url);
                         }
-                    } else {
+                    } else if !own {
                         open_external(url.as_str());
                     }
                     NewWindowResponse::Deny

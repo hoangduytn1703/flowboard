@@ -11,6 +11,7 @@ import { ProjectSidebar } from "./components/ProjectSidebar";
 import { ReferencesPanel } from "./components/ReferencesPanel";
 import { Toaster } from "./components/Toaster";
 import { DialogHost } from "./components/Dialogs";
+import { MediaViewerHost } from "./components/MediaViewer";
 import { AppUpdateBanner } from "./components/AppUpdate";
 import { AppLoading } from "./components/AppLoading";
 import { GenerationDialog } from "./components/GenerationDialog";
@@ -93,6 +94,7 @@ function AppInner() {
       </Routes>
       <Toaster />
       <DialogHost />
+      <MediaViewerHost />
       <AppUpdateBanner />
       <GenerationDialog />
       <ResultViewer />

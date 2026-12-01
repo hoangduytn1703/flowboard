@@ -29,6 +29,7 @@ import "../history.css";
 import { toast } from "../../store/toast";
 import { PageEmpty } from "../PageState";
 import { askConfirm } from "../../components/Dialogs";
+import { openMedia } from "../../components/MediaViewer";
 
 const PAGE_SIZE = 50;
 /** Re-poll the list while something is still queued / running. */
@@ -548,11 +549,12 @@ function DetailModal({ id, onClose, onOpenClip, onRetry }: DetailModalProps) {
             {detail.media_ids.length > 0 && (
               <div className="hist-modal__media">
                 {detail.media_ids.map((mid) => (
-                  <a key={mid} href={mediaUrl(mid)} target="_blank" rel="noopener noreferrer" title={mid}>
+                  <button key={mid} type="button" title="Bấm để xem lớn"
+                          onClick={() => openMedia(mediaUrl(mid), { kind: video ? "video" : "image", title: detail.summary ?? undefined })}>
                     {video
                       ? <video src={mediaUrl(mid)} muted playsInline preload="metadata" />
                       : <img src={mediaUrl(mid)} alt="" loading="lazy" />}
-                  </a>
+                  </button>
                 ))}
               </div>
             )}

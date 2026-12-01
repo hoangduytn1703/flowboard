@@ -167,8 +167,10 @@
   overflow-wrap: anywhere;
 }
 .hist-modal__media { display: flex; gap: 8px; flex-wrap: wrap; }
-.hist-modal__media a {
+.hist-modal__media button {
   display: block;
+  padding: 0;
+  cursor: zoom-in;
   width: 96px;
   height: 96px;
   border-radius: 8px;

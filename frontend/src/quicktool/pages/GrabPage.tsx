@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { announceRunning } from "../../components/BackgroundTasks";
 import { askConfirm, askText } from "../../components/Dialogs";
+import { openMedia } from "../../components/MediaViewer";
+import { mediaUrl } from "../../api/client";
 import { StopButton } from "../../components/StopButton";
 import {
   dubGrabNow, stopGrabDub, dismissGrabErrors, deleteGrabFiles, type DubNowOptions,
@@ -1063,7 +1065,8 @@ export function GrabPage() {
                               <div className="gb-v__ready">
                                 <span title={dubRun.name || ""}>✓ {dubRun.mode === "sub" ? "Đã chèn phụ đề" : "Đã lồng tiếng"}{dubRun.name ? ` · ${dubRun.name}` : ""}</span>
                                 <button type="button" className="qt-btn qt-btn--small qt-btn--accent" onClick={() => navigate(editPath([dubRun.id]), { state: { back: "/tools/grab" } })}>✏️ Mở chỉnh</button>
-                                {dubRun.media_id && <a className="qt-btn qt-btn--small" href={`/media/${dubRun.media_id}`} target="_blank" rel="noreferrer" title="Xem video đã lồng tiếng">▶ Xem</a>}
+                                {dubRun.media_id && <button type="button" className="qt-btn qt-btn--small" title="Xem video đã lồng tiếng"
+                                        onClick={() => openMedia(mediaUrl(dubRun.media_id!), { kind: "video", title: dubRun.name || v.title })}>▶ Xem</button>}
                               </div>
                             )}
                             <div className="gb-v__foot">
@@ -1096,7 +1099,8 @@ export function GrabPage() {
                                 {(dl === "running" || dl === "queued") && <StopButton label="×" busyLabel="…" title="Dừng tải video này" onStop={() => stopGrabDownloads([v.id])} />}
                                 {dl === "done" && v.media_id && (
                                   <>
-                                    <a className="qt-btn qt-btn--small" href={`/media/${v.media_id}`} target="_blank" rel="noreferrer" title="Xem video đã tải">▶</a>
+                                    <button type="button" className="qt-btn qt-btn--small" title="Xem video đã tải"
+                                            onClick={() => openMedia(mediaUrl(v.media_id!), { kind: "video", title: v.title })}>▶</button>
                                     {canCut && <button type="button" className="qt-btn qt-btn--small" onClick={() => void send("cut", [v])} title="Đem video này đi cắt">✂️</button>}
                                   </>
                                 )}
