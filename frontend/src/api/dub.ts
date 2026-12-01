@@ -686,6 +686,26 @@ export function checkDubNames(id: string, lines: string[]): Promise<{ fixes: Rec
   return post(`/api/dub/jobs/${id}/names`, { lines });
 }
 
+/** One line "🔍 AI rà chất lượng" says to look at: what is wrong (``labels`` / ``notes``, the AI's first when it has
+ *  one) and the AI's better line (``fix``, null = only a measured problem: a rushed / silent voice, a fast subtitle). */
+export interface DubReviewItem {
+  line: number;
+  kinds: string[];
+  labels: string[];
+  notes: string[];
+  fix: string | null;
+  /** the line as it was when checked (a suggestion only goes in while the line still says this) */
+  text: string;
+  src: string;
+}
+export interface DubReview { items: DubReviewItem[]; checked: number; ai: boolean; note: string }
+
+/** "🔍 AI rà chất lượng" (optional, on request) over the lines as the editor holds them — nothing is saved. */
+export function reviewDubLines(id: string, cues: { start: number; end: number; src: string; text: string }[],
+                               mode: DubMode, lang: SubLang): Promise<DubReview> {
+  return post(`/api/dub/jobs/${id}/review`, { cues: cues.map((c) => ({ start: c.start, end: c.end, src: c.src, text: c.text })), mode, lang });
+}
+
 /** Every line in another language, from the source words (the editor's "Ngôn ngữ phụ đề"; nothing is saved). */
 export function dubSubtitleLines(id: string, lang: SubLang): Promise<{ lines: string[]; translated_by: string; lang: SubLang }> {
   return post(`/api/dub/jobs/${id}/subtitles`, { lang });
@@ -878,6 +898,16 @@ export function renderDub(id: string, body: DubRender): Promise<DubJob> {
 export function stopDub(id: string): Promise<DubJob> {
   return post(`/api/dub/jobs/${id}/stop`, {});
 }
+
+/** Stop a batch: by default the video being dubbed finishes and only the ones waiting are dropped; ``now`` stops
+ *  that one too. ``left`` = videos still finishing. */
+export function stopDubBatch(batchId: string, now = false): Promise<{ dropped: number; stopped: number; left: number }> {
+  return post(`/api/dub/batches/${encodeURIComponent(batchId)}/stop`, { now });
+}
+
+/** A job ended by "Dừng" (its own or its batch's) — not a failure. */
+export const STOPPED_ERROR = "Đã dừng theo yêu cầu";
+export const isStopped = (j: { status: string; error?: string | null }) => j.status === "error" && j.error === STOPPED_ERROR;
 
 /** A local video file, registered like a reference video; returns its media id. */
 export async function uploadDubVideo(file: File): Promise<{ media_id: string; duration_s: number | null }> {

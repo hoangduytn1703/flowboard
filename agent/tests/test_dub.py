@@ -282,3 +282,37 @@ def test_subtitles_can_fill_in_word_by_word(tmp_path):
     assert lines("word") == ["Nói", "tới", "đâu", "hiện"]
     grow = lines("grow")
     assert grow[0] == "Nói{\\alpha&HFF&} tới đâu hiện" and grow[-1] == "Nói tới đâu hiện" and len(grow) == 4
+
+
+def test_stopping_a_batch_lets_the_video_being_dubbed_finish_unless_now(client, monkeypatch):
+    monkeypatch.setattr(dub, "status", lambda: {"available": True, "whisper": True, "separate": False, "ytdlp": True, "root": "x"})
+    started = []
+    monkeypatch.setattr(dub, "_run_job", lambda j, render: started.append(j.id))  # never finishes
+    for jid in [j.id for j in list(dub.JOBS.values()) if j.status in ("queued", "running", "rendering")]:
+        dub.JOBS.pop(jid, None)
+    lot = [client.post("/api/dub/jobs", json={"url": f"https://www.tiktok.com/@a/video/b{i}", "batch_id": "lot1"}).json() for i in range(3)]
+    other = client.post("/api/dub/jobs", json={"url": "https://www.tiktok.com/@a/video/other", "batch_id": "lot2"}).json()
+    assert [j["status"] for j in lot] == ["running", "queued", "queued"] and other["status"] == "queued"
+    # "dừng sau video này": the waiting ones of the batch go, the one being dubbed goes on, another batch is untouched
+    r = client.post("/api/dub/batches/lot1/stop", json={})
+    assert r.status_code == 200 and r.json() == {"dropped": 2, "stopped": 0, "left": 1}
+    first, rest = dub.JOBS[lot[0]["job_id"]], [dub.JOBS[j["job_id"]] for j in lot[1:]]
+    assert first.status == "running" and not first.stop
+    assert all(j.status == "error" and j.error == dub.STOPPED for j in rest)
+    assert dub.JOBS[other["job_id"]].status == "queued"
+    # the one let finish ends → the other batch's video starts (the stopped ones never do)
+    first.status = "done"
+    dub._pump()
+    import time as _t
+
+    for _ in range(50):
+        if len(started) == 2:
+            break
+        _t.sleep(0.05)
+    assert started == [lot[0]["job_id"], other["job_id"]]
+    # "dừng ngay": the running one is told to stop at once
+    r = client.post("/api/dub/batches/lot2/stop", json={"now": True})
+    assert r.json() == {"dropped": 0, "stopped": 1, "left": 0} and dub.JOBS[other["job_id"]].stop
+    assert client.post("/api/dub/batches/nope/stop", json={}).status_code == 404
+    for jid in [j["job_id"] for j in lot] + [other["job_id"]]:
+        dub.JOBS.pop(jid, None)

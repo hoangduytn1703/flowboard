@@ -15,6 +15,7 @@ import { MarkMenu, mainMark, markClass, markIcon, markTone } from "../grab/MarkM
 import { DubNowDialog, savedDubNow } from "../grab/DubNowDialog";
 import { useSettingsStore } from "../../store/settings";
 import { useFeature } from "../../lib/features";
+import { noShiftSelect, rangePick, shiftOf } from "../../lib/rangePick";
 import { PageEmpty, PageLoading } from "../PageState";
 import { toast } from "../../store/toast";
 import "../posts.css";
@@ -447,8 +448,13 @@ export function GrabPage() {
     if (ids.length > MAX_EDIT_TOGETHER) toast.warning(`Mở ${MAX_EDIT_TOGETHER} video đầu — trình chỉnh sửa nhận tối đa ${MAX_EDIT_TOGETHER} video một lượt.`);
     navigate(editPath(ids), { state: { back: "/tools/grab" } });
   }
-  function toggle(id: number) {
-    setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  // the last video clicked: Shift + click picks every video between it and this one, in the order shown
+  const anchor = useRef<number | null>(null);
+  function toggle(id: number, shift = false) {
+    const order = filtered.map((v) => v.id);
+    const from = anchor.current;  // read now: the updater below runs later, after the anchor has moved
+    setPicked((p) => rangePick(p, order, from, id, shift));
+    anchor.current = id;
   }
 
   // ── channels ─────────────────────────────────────────────────────────────
@@ -906,7 +912,7 @@ export function GrabPage() {
               </section>
 
               <div className={`gb__bar${picked.size ? " is-on" : ""}`} role="region" aria-label="Video đã chọn">
-                <span className="gb__barcount">{picked.size ? <>Đã chọn <strong>{picked.size}</strong> video</> : "Tick vào ảnh video để chọn"}</span>
+                <span className="gb__barcount">{picked.size ? <>Đã chọn <strong>{picked.size}</strong> video</> : <>Bấm ảnh video để chọn · giữ <kbd>Shift</kbd> để chọn cả dải</>}</span>
                 <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" disabled={!filtered.length} onClick={() => setPicked(new Set(filtered.map((v) => v.id)))}
                         title="Chọn mọi video đang hiện theo bộ lọc (cả những video ở dưới nút Xem thêm)">
                   Chọn cả {filtered.length}
@@ -956,7 +962,17 @@ export function GrabPage() {
                     {" · "}còn khoảng <strong>{etaText}</strong>
                   </span>
                   <span className="gb__dubbartrack"><span style={{ width: `${lotTotal ? Math.round((lotDone / lotTotal) * 100) : 0}%` }} /></span>
-                  <StopButton label="Dừng tất cả" onStop={async () => { await stopGrabDub(); setWork(await getGrabWork()); }} />
+                  {liveDub.length > 1 && (
+                    <StopButton label="⏸ Dừng sau video này" busyLabel="Sẽ dừng sau video này…" className="qt-btn qt-btn--small"
+                                title="Video đang lồng tiếng làm xong rồi dừng; các video đang chờ / đang tải bị bỏ"
+                                onStop={async () => {
+                                  const r = await stopGrabDub(false);
+                                  toast.info(r.left ? `Bỏ ${r.dropped + r.stopped} video đang chờ — video đang lồng tiếng sẽ làm xong rồi dừng.` : `Đã bỏ ${r.dropped + r.stopped} video đang chờ.`);
+                                  setWork(await getGrabWork());
+                                }} />
+                  )}
+                  <StopButton label="■ Dừng ngay" title="Dừng luôn video đang lồng tiếng và bỏ mọi video đang chờ"
+                              onStop={async () => { await stopGrabDub(); setWork(await getGrabWork()); }} />
                 </div>
               )}
 
@@ -989,8 +1005,8 @@ export function GrabPage() {
                       const dubRun = runs?.dub;
                       return (
                         <article key={v.id} className={`gb-v${on ? " is-on" : ""}${tone ? ` gb-v--marked gb-v--${tone}` : ""}${fails.length ? " gb-v--failed" : ""}`}>
-                          <label className="gb-v__thumb" title={on ? "Bỏ chọn" : "Chọn video này"}>
-                            <input type="checkbox" checked={on} onChange={() => toggle(v.id)} aria-label={`Chọn “${v.title || "video"}”`} />
+                          <label className="gb-v__thumb" title={on ? "Bỏ chọn" : "Chọn video này · Shift + bấm để chọn cả dải"} onMouseDown={noShiftSelect}>
+                            <input type="checkbox" checked={on} onChange={(e) => toggle(v.id, shiftOf(e))} aria-label={`Chọn “${v.title || "video"}”`} />
                             <img className={tall ? "is-tall" : ""} src={grabThumbUrl(v.id)} alt="" loading="lazy"
                                  onError={(e) => { (e.target as HTMLImageElement).style.visibility = "hidden"; }} />
                             <span className="gb-v__tick" aria-hidden="true">{on ? "✓" : ""}</span>

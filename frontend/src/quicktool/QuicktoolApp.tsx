@@ -56,6 +56,7 @@ import { SetupDialog } from "../components/SetupGuide";
 import { useSetupStore } from "../store/setup";
 import { AssistantWidget } from "../components/AssistantWidget";
 import { useFeature } from "../lib/features";
+import { noShiftSelect, rangePick, shiftOf } from "../lib/rangePick";
 import { editPath, importEditClips, MAX_EDIT_TOGETHER } from "../api/edit";
 import { FeatureGate } from "./FeatureGate";
 import { toast, useToastOn } from "../store/toast";
@@ -319,6 +320,7 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
   function chooseTab(t: LibraryTab) {
     setTabPick(t);
     setPicked(new Set());
+    anchor.current = null;
     setConfirmDelete(false);
     setPage(1);
     try { sessionStorage.setItem(LIBRARY_TAB_KEY, t); } catch { /* private window */ }
@@ -400,13 +402,14 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
     else toast.success(`Đã xoá ${ids.length} clip.`);
   }
 
-  function togglePick(id: number) {
+  // the last card clicked: Shift + click picks every card between it and the one clicked now (across pages)
+  const anchor = useRef<number | null>(null);
+  function pickClip(id: number, shift: boolean) {
     setConfirmDelete(false);
-    setPicked((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
+    const order = list.map((b) => b.id);
+    const from = anchor.current;  // read now: the updater below runs later, after the anchor has moved
+    setPicked((prev) => rangePick(prev, order, from, id, shift));
+    anchor.current = id;
   }
 
   async function startQueue(targets: BoardSummary[]) {
@@ -546,6 +549,7 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
               <span>Chọn tất cả ({list.length})</span>
             </label>
             {pickedList.length > 0 && <span className="qt-clip-bulk__count">đã chọn {pickedList.length}</span>}
+            <span className="qt-clip-bulk__hint">Bấm ảnh để chọn · giữ <kbd>Shift</kbd> để chọn cả dải · bấm tên clip để mở</span>
           </div>
         )}
         {summaries !== null && summaries.length === 0 && (
@@ -571,8 +575,9 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
             return (
               <div key={b.id} className={`qt-clip${b.id === boardId ? " qt-clip--active" : ""}${picked.has(b.id) ? " qt-clip--picked" : ""}${st ? ` qt-clip--${st.tone}` : ""}`}>
                 {pickable && (
-                  <label className="qt-clip__pick" title="Chọn để chạy, tải hoặc xoá nhiều clip" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={picked.has(b.id)} onChange={() => togglePick(b.id)} />
+                  <label className="qt-clip__pick" title="Chọn để chạy, tải hoặc xoá nhiều clip · Shift + bấm để chọn cả dải">
+                    <input type="checkbox" checked={picked.has(b.id)} onChange={(e) => pickClip(b.id, shiftOf(e))}
+                           aria-label={`Chọn “${b.name}”`} />
                   </label>
                 )}
                 {tab === "done" && editOn && !queue.running && (
@@ -581,13 +586,20 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
                     {opening === b.id ? "…" : "✏️ Chỉnh"}
                   </button>
                 )}
-                <button type="button" className="qt-clip__open" disabled={queue.running && queue.current !== b.id}
-                        onClick={() => navigate(`/clips/${b.id}`)}>
+                {/* the picture picks the clip (Shift = the whole range); the name below opens it. The checkbox is the
+                    keyboard / screen-reader way to pick, so the picture stays out of the Tab order. */}
+                <button type="button" className={`qt-clip__thumbbtn${pickable ? " is-pick" : ""}`} tabIndex={-1} aria-hidden="true"
+                        disabled={!pickable && queue.current !== b.id} onMouseDown={noShiftSelect}
+                        onClick={(e) => (pickable ? pickClip(b.id, e.shiftKey) : navigate(`/clips/${b.id}`))}
+                        title={pickable ? (picked.has(b.id) ? "Bỏ chọn clip này" : "Bấm để chọn · Shift + bấm chọn cả dải · bấm tên clip để mở") : undefined}>
                   {clipThumbUrl(b.summary) ? (
-                    <img className="qt-clip__thumb" src={clipThumbUrl(b.summary)!} alt="" loading="lazy" />
+                    <img className="qt-clip__thumb" src={clipThumbUrl(b.summary)!} alt="" loading="lazy" draggable={false} />
                   ) : (
                     <span className="qt-clip__thumb qt-clip__thumb--empty">🎬</span>
                   )}
+                </button>
+                <button type="button" className="qt-clip__open" disabled={queue.running && queue.current !== b.id}
+                        onClick={() => navigate(`/clips/${b.id}`)} title="Mở clip">
                   <span className="qt-clip__name">{b.name}</span>
                   <span className="qt-clip__age" title={`Tạo lúc ${new Date(b.created_at).toLocaleString("vi-VN")}`}>
                     {agoOf(b.created_at)}

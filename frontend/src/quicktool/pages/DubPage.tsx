@@ -3,7 +3,8 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { announceRunning } from "../../components/BackgroundTasks";
 import {
   getDefaultLook, listLookPresets, type DecorPreset,
-  deleteDubJobs, getDubJob, getDubStatus, identifyVideo, isTextFile, linksIn, listDubBatch, listDubJobsBrief, listDubLinks, startDub, stopDub,
+  deleteDubJobs, getDubJob, getDubStatus, identifyVideo, isStopped, isTextFile, linksIn, listDubBatch, listDubJobsBrief, listDubLinks, startDub, stopDub,
+  stopDubBatch,
   uploadDubVideo, type DubJob, type DubStatus, type IdentifyResult,
 } from "../../api/dub";
 import { editPath } from "../../api/edit";
@@ -204,8 +205,10 @@ export function DubPage() {
         });
         if (!jobs.some(isWorking)) {
           const ok = jobs.filter((x) => x.status === "done").length;
-          const bad = jobs.filter((x) => x.status === "error").length;
-          if (bad) toast.warning(`Loạt ${jobs.length} video xong: ${ok} được, ${bad} lỗi — xem từng clip trong trình chỉnh sửa.`);
+          const halted = jobs.filter(isStopped).length;
+          const bad = jobs.filter((x) => x.status === "error").length - halted;
+          if (bad) toast.warning(`Loạt ${jobs.length} video xong: ${ok} được, ${bad} lỗi${halted ? `, ${halted} đã dừng` : ""} — xem từng clip trong trình chỉnh sửa.`);
+          else if (halted) toast.info(`Loạt đã dừng: ${ok} video lồng tiếng xong, ${halted} video bỏ.`);
           else toast.success(`Cả loạt ${jobs.length} video đã lồng tiếng xong.`);
           setJob((j) => (j && canEdit(j) ? j : jobs.find(canEdit) ?? j));
           refreshRecent();
@@ -454,6 +457,23 @@ export function DubPage() {
   }
   const batchJobs = batch?.jobs ?? [];
   const batchDone = batchJobs.filter((j) => j.status === "done").length;
+  const batchActive = batchJobs.filter((j) => j.status === "running" || j.status === "rendering");
+  const batchWaiting = batchJobs.filter((j) => j.status === "queued");
+  /** "Dừng sau video này": the one being dubbed finishes, the waiting ones are dropped; "Dừng ngay": all at once. */
+  async function stopBatch(now: boolean) {
+    if (!batch) return;
+    try {
+      const r = await stopDubBatch(batch.id, now);
+      if (now) toast.info(`Đã dừng cả loạt (${r.dropped + r.stopped} video).`);
+      else if (r.left) toast.info(`Bỏ ${r.dropped} video đang chờ — video đang lồng tiếng sẽ làm xong rồi dừng.`);
+      else toast.info(`Đã bỏ ${r.dropped} video đang chờ.`);
+      const jobs = await listDubBatch(batch.id);
+      setBatch((b) => (b && b.id === batch.id ? { ...b, jobs } : b));
+    } catch (e) {
+      toast.error(errMessage(e));
+      throw e;
+    }
+  }
   // what a link queued from the library is dubbed with: this form, summed up in one line
   const lookName = looks.find((p) => p.id === lookId)?.name;
   const styleName = styleOptions.find((o) => o.key === style)?.label ?? style;
@@ -576,11 +596,12 @@ export function DubPage() {
                 {!subOnly && <VoiceField value={voice} onChange={setVoice} sampleText="Các mẹ bầu bị căng cứng bụng cuối thai kỳ thì nhớ đeo đai nâng bụng ngay nha." disabled={working} />}
                 {looks.length > 0 && (
                   <label className="qt-field">
-                    <span>Template <small className="qt-card__hint">(kiểu phụ đề, vùng mờ, khung xuất, khung, nhân vật… đã lưu từ clip trước — lưu / đặt mặc định ở nút ★ Template trong trình chỉnh sửa)</small></span>
+                    <span>Template</span>
                     <select value={lookId ?? ""} onChange={(e) => setLookId(e.target.value ? Number(e.target.value) : null)} disabled={working}>
                       <option value="">— Không dùng template, chỉnh tay —</option>
                       {looks.map((p) => <option key={p.id} value={p.id}>{p.favorite ? "★ " : ""}{p.name}{p.uses ? ` · dùng ${p.uses} lần` : ""}</option>)}
                     </select>
+                    <small className="qt-card__hint">Kiểu phụ đề, vùng mờ, khung xuất, nhân vật… đã lưu từ clip trước — lưu / đặt mặc định ở nút ★ Template trong trình chỉnh sửa.</small>
                   </label>
                 )}
                 {lookId !== null && <p className="qt-card__hint">Kiểu phụ đề lấy theo template đã chọn; ô dưới chỉ dùng khi không chọn template.</p>}
@@ -673,15 +694,27 @@ export function DubPage() {
                     {!batchWorking && batchJobs.some(canEdit) && (
                       <button type="button" className="qt-btn qt-btn--small qt-btn--accent" onClick={() => setJob(batchJobs.find(canEdit) ?? null)}>✏️ Mở trình chỉnh sửa</button>
                     )}
+                    {batchWorking && (
+                      <div className="qt-dub__batchstop">
+                        {batchWaiting.length > 0 && batchActive.length > 0 && (
+                          <StopButton label="⏸ Dừng sau video này" busyLabel="Sẽ dừng sau video này…" className="qt-btn qt-btn--small"
+                                      title={`Video đang lồng tiếng làm xong (có giọng, phụ đề, thành clip), ${batchWaiting.length} video đang chờ sẽ bị bỏ`}
+                                      onStop={() => stopBatch(false)} />
+                        )}
+                        <StopButton label="■ Dừng ngay cả loạt" stopping={batchActive.some((j) => j.stopping)}
+                                    title="Dừng luôn video đang lồng tiếng (phần đã làm của video đó bỏ đi) và bỏ mọi video đang chờ"
+                                    onStop={() => stopBatch(true)} />
+                      </div>
+                    )}
                   </div>
                   <ol className="qt-dub__batch">
                     {batchJobs.map((j, i) => (
-                      <li key={j.job_id} className={`is-${j.status}`}>
+                      <li key={j.job_id} className={isStopped(j) ? "is-stopped" : `is-${j.status}`}>
                         <span className="qt-dub__batchno">{i + 1}</span>
                         <div className="qt-dub__batchbody">
                           <div className="qt-dub__batchname">{j.name || j.title || j.url || "Video"}</div>
                           <div className="qt-dub__batchstate">
-                            {j.status === "done" ? "✓ xong" : j.status === "error" ? `⚠ ${j.error ?? "lỗi"}` : j.status === "review" ? "chờ sửa bản dịch"
+                            {j.status === "done" ? "✓ xong" : isStopped(j) ? "⏹ đã dừng" : j.status === "error" ? `⚠ ${j.error ?? "lỗi"}` : j.status === "review" ? "chờ sửa bản dịch"
                               : j.status === "queued" ? (j.phase || "chờ đến lượt") : `${j.phase}… ${j.progress}%`}
                           </div>
                           {isWorking(j) && j.status !== "queued" && <div className="qt-dub__bar"><span style={{ width: `${j.progress}%` }} /></div>}

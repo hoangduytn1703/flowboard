@@ -2169,6 +2169,41 @@ của người dùng (console.neon.tech, secure.backblaze.com).
   nhiều lựa chọn có dòng giải thích, Esc / Huỷ = null): "Cập nhật template X" / "Lưu thành template mới". Clip nhớ template đã áp trong localStorage
   `dflow.template.applied` (job id → id, 300 mục) — máy khác / clip tạo bằng template mặc định thì chưa biết, vẫn ghi đè được qua ⋯. Popover không đóng khi
   bấm trong hộp hỏi nó mở (`.dlg-backdrop`). Test `test_a_template_is_renamed_starred_first_and_overwritten`.
+- **Chọn nhiều + dừng loạt sau video đang làm — 1/12** (người dùng: checkbox nhỏ dễ bấm nhầm vào chi tiết; giữ Shift / Ctrl để chọn nhiều; danh sách ở
+  Xử lý video mất khi rời trang; bấm Dừng loạt lồng tiếng phải cho video đang làm xong): **`lib/rangePick.ts`** `rangePick(picked, order, anchor, id, shift,
+  max)` — bấm / Ctrl / ⌘ bật-tắt một mục, **Shift + bấm** đặt cả dải từ mục bấm trước tới mục này theo trạng thái mới của mục được bấm (như Gmail);
+  `shiftOf(e)` đọc Shift từ `onChange` của checkbox (React bắn từ sự kiện click), `noShiftSelect` chặn bôi đen chữ. **Bẫy dính lúc làm**: đọc `anchor.current`
+  bên TRONG updater của `setPicked` — updater chạy sau khi đã gán anchor mới → dải luôn 1 mục; phải đọc ra biến trước (`const from = anchor.current`).
+  Dùng ở: **Clip của tôi** (`QuicktoolApp.tsx` `Library`: thẻ tách thành `.qt-clip__thumbbtn` = ảnh, bấm là chọn (ngoài Tab order, `aria-hidden`; khi hàng
+  đợi chạy thì ảnh mở clip) + `.qt-clip__open` = tên / dòng dưới, bấm mới mở clip; checkbox 38 px; dòng gợi ý "Bấm ảnh để chọn · giữ Shift…"; cả 3 tab
+  kể cả "Video không có trên máy này"; thứ tự dải = cả danh sách mọi trang), **Cào video kênh** (`GrabPage` `toggle(id, shift)` trên nhãn ảnh, thứ tự =
+  `filtered`), hộp **Chọn từ Clip của tôi** (`ClipPickDialog`: Shift, **"Chọn tất cả (N)" / "Bỏ chọn"** ở thanh dưới — tới `max`; prop `allowEmpty` = cho
+  "Xong" khi bỏ hết). **Xử lý video** (`VideoHubPage`): link + video đã thêm lưu localStorage `dflow.videohub.v1` (7 ngày, chỉ video đã tải lên xong) → rời
+  trang / tắt app mở lại vẫn còn; dòng "N video · vẫn giữ…" + **"Bỏ hết"**; hộp chọn clip mở ra đã tick sẵn các clip đang có trong danh sách, bỏ tick là gỡ
+  khỏi danh sách. **Dừng loạt**: `dub.stop_batch(batch_id, now)` + `POST /api/dub/batches/{id}/stop {now}` — mặc định chỉ bỏ các video **đang chờ** (lỗi
+  `dub.STOPPED` "Đã dừng theo yêu cầu", không tính là lỗi), video đang lồng tiếng làm xong; `now` dừng luôn video đó. `dub._QUEUE_LOCK` (RLock) bọc chỗ
+  `_pump` nhận job kế + `_drop_queued` → job đang bị dừng không bị giao cho worker cùng lúc. Trang Lồng tiếng: thẻ "Loạt N video" có **"⏸ Dừng sau video
+  này"** (khi còn video chờ) + **"■ Dừng ngay cả loạt"**, dòng video bị bỏ ghi "⏹ đã dừng", toast cuối loạt tách "đã dừng" khỏi "lỗi" (`isStopped` ở
+  `api/dub.ts`). Cào video kênh: thanh "🎙 Đang lồng tiếng" có "⏸ Dừng sau video này" (`grab_dub.stop_all(now=False)`: bỏ video đang tải / chờ / xếp hàng, để
+  video đang lồng tiếng làm xong) + "■ Dừng ngay"; `POST /api/grab/dub/stop {now}` (không body = dừng ngay như cũ). Test
+  `test_stopping_a_batch_lets_the_video_being_dubbed_finish_unless_now`.
+- **🔍 AI rà chất lượng bản dịch + giọng đọc — 1/12, TUỲ CHỌN** (người dùng: "dùng đồ free nên nhiều lúc nó sát nghĩa quá… tương tự nghe tên riêng";
+  "nhớ tính năng này là tùy chọn, ko bắt buộc"): **không chạy tự động ở bất cứ đâu** — chỉ khi bấm "Rà bản dịch & giọng đọc" ở đầu tab 📜 Các câu của trình
+  chỉnh sửa (`dub/editor/ReviewPanel.tsx`, trên khung 🔤 Tên riêng), và không câu nào tự đổi tới khi bấm "Dùng". `services/dub_review.py`: (1) **đo, không cần AI**
+  (`lines_of` + `measure`): câu giọng phải đọc nhanh ≥ `RUSHED` 1,3× (quá `dub.MAX_SPEEDUP` thì ghi "tràn sang câu sau"), câu để im (giọng không đọc được),
+  phụ đề > `FAST_CPS` 20 ký tự / giây, câu còn chữ Hán / Kana / Hangul — số đo lấy từ **`job.voice_fit`** (mới: `_voice_pieces` ghi `{i, text, need}` /
+  `{i, text, silent}` mỗi lần đọc giọng, lưu job.json, không có trong `public()`; chỉ tính khi chữ câu vẫn đúng chữ lúc đo); chế độ chỉ phụ đề không có mục
+  giọng; (2) **AI đọc cả bản dịch** (lô `BATCH_LINES` 120 câu, dòng "câu gốc => câu dịch" + thẻ "SHORTEN: voice needed 1.62x speed" / "<= N characters") →
+  JSON `{issues: [{line, kind, note, fix}]}`, `kind` = meaning / literal / unnatural / address / long / untranslated (lạ → unnatural, nhãn tiếng Việt `KINDS`);
+  `_fix_ok` chỉ giữ đề xuất thật (khác câu cũ, không còn chữ Hán khi đích không phải zh/ja/ko, "long" thì phải ngắn hơn). AI = `gemini_api.race` hai model
+  `RACE_MODELS` 3.5-flash + 3.8-flash thinking low (không lite), hạn `RACE_DEADLINE_S` 75 s; Gemini thua / quá tải → AI chọn ở Cài đặt (`registry.picked_ai`
+  + `run_llm("auto_prompt", gemini_backup=False)`, `BACKUP_TIMEOUT_S` 240 s); AI hỏng hết → vẫn trả các mục đo được + `note`. Route `POST /api/dub/jobs/{id}/review
+  {cues?, mode?, lang?}` (cues = câu đang sửa trong editor, kể cả đã tách / gộp chưa xuất; phụ đề "orig" / "none" → 400), luật gói đi theo route editor
+  (`plans.py`), `op_tracker` "AI đang rà chất lượng bản dịch". Frontend `api/dub.ts` (`DubReviewItem`, `DubReview`, `reviewDubLines`), `DubEditor.tsx`
+  (`runReview`, `takeReview` = **một bước hoàn tác** cho mọi câu được dùng, `reviewBlocked`, `pickCue`), `Inspector.tsx` (prop `review`), `editor.css`
+  (`.dx-review*`): mỗi mục = "Câu n" (bấm tua tới), nhãn, ghi chú, câu gốc, Hiện tại / Đề xuất, **Dùng** / **Bỏ qua**; "✓ Dùng cả N đề xuất"; "đã dùng" suy từ chữ
+  câu (Ctrl+Z là mở lại), câu đã sửa khác thì bỏ đề xuất. Dùng xong phải "Xuất lại video" để giọng / phụ đề theo câu mới. Test `test_dub_review.py` (5). Thử thật
+  trên job QC 51f7d157ff92 (Gemini thật): ~13–45 s, bắt được câu dịch sai nghĩa / sát chữ thật, Dùng + Ctrl+Z đúng.
 - **Gộp giao diện 24/11** (`docs/ux-review-2026-11-24.md`, người dùng: "nồi lẩu thập cẩm" → làm mục 1–14, 16–18): **"🎞 Xử lý video"** (`/tools`,
   `pages/VideoHubPage.tsx` + `videohub.css`, tiền tố `vh`) = một cửa đưa video vào: ① link (mỗi ô một link, dán nhiều tự tách) / file (tải lên ngay qua
   `uploadDubVideo`) / "Chọn từ Clip của tôi" (`ClipPickDialog everyClip`) / "Lấy từ kênh" → ② Lồng tiếng · Chỉ phụ đề · Cắt · Chỉnh sửa · Xoá chữ (`why(a)` nói
@@ -2282,6 +2317,8 @@ Chrome chỉ để cài extension và mở tab Flow đúng project. Người dù
   Chrome Web Store từ chối → giữ cách cài tay kèm video.
 
 ## Việc đang dở / chưa kiểm chứng
+- **AI rà chất lượng (1/12, bản 2.3.2)**: chưa thử trong app cài; job làm trước 2.3.2 chưa có `voice_fit` nên chưa có mục "giọng đọc vội / để im" tới lần
+  "Xuất lại video" đầu (phần AI đọc bản dịch vẫn chạy); chưa có cho Edit auto CapCut / clip ghép ở Bước 4–5; câu đề xuất chưa được tự đọc thử bằng giọng.
 - **Gộp giao diện 24/11 — đã làm, chưa commit, chưa phát hành** (`docs/ux-review-2026-11-24.md` mục "Đã làm"): mới thử trên agent QC 8534 + Playwright;
   chưa bấm thật luồng Xử lý video → Lồng tiếng / Cắt tới khi ra video (chỉ tới trang công cụ có sẵn video), chưa thử trong app cài (WebView2). Chưa làm mục
   "Đề xuất sắp xếp lại menu" phần "Lịch sử & credit sang Tài khoản". Kho B2 đầy → app không đẩy được video từ 23/11 — người dùng cần nâng hạn mức / dọn kho.
@@ -2836,3 +2873,8 @@ Chrome chỉ để cài extension và mở tab Flow đúng project. Người dù
   `Dialogs.tsx`, `LookPresets.tsx`, `LookThumb.tsx` (cỡ ảnh nhỏ), `DubEditor.tsx`, `DubPage.tsx`, `CutPage.tsx`, `DubNowDialog.tsx`, `editor.css`, `styles.css`.
   Test template / editor / cắt 34 pass, `tsc` sạch; Playwright trên agent QC 8534: lưu → hỏi → cập nhật, ★ đổi thứ tự, đổi tên, ⋯, 1280 px. Bản web chạy lại
   (`start170.log`, lần đầu mở kho sẽ thêm cột `favorite`). Phát hành **2.3.1** (số phiên bản ở 8 file, tag `v2.3.1`).
+- **25/11** — Thêm `AGENTS.md` ở gốc repo để Codex đọc quy ước và Nhật ký trong `CLAUDE.md`, xem thay đổi Git trước khi tiếp tục và ghi lại tiến độ để bàn giao qua lại với Claude. Kiểm tra tài liệu bằng `git diff --check`; người dùng sẽ thử trên phiên Codex mới.
+- **25/11** — Ẩn thử toàn bộ nhóm **Đăng bài** ở thanh bên Quicktool (Bài viết Facebook, Lịch đăng, Kênh của tôi, Học bài viral). Đặt `PUBLISHING_IN_MENU = false` trong `frontend/src/quicktool/QuicktoolSidebar.tsx`; đổi thành `true` để hiện lại. Chỉ ẩn menu bên trái, các trang, lối vào từ trang khác và lịch tự đăng vẫn hoạt động như trước. `npm run lint` (kiểm tra TypeScript) đã qua; chưa xem trên trình duyệt. Thay đổi local trên `main`, chưa commit/push để người dùng thử chuyển qua Claude.
+- **25/11** — Hoàn tác lần ẩn thử nhóm **Đăng bài** theo yêu cầu. `frontend/src/quicktool/QuicktoolSidebar.tsx` đã khớp `HEAD`; các mục hiện lại theo quyền tài khoản như trước. Đã đối chiếu bằng `git diff HEAD`; chưa kiểm tra trên trình duyệt.
+- **1/12** — Thao tác chọn / dừng theo góp ý: Clip của tôi bấm ảnh = chọn, bấm tên = mở, checkbox to hơn, giữ Shift chọn cả dải (Ctrl / ⌘ bật-tắt từng clip) ở cả 3 tab; Cào video kênh + hộp "Chọn từ Clip của tôi" cũng Shift chọn dải, hộp chọn clip có "Chọn tất cả / Bỏ chọn"; Xử lý video giữ link + video đã thêm khi rời trang / tắt app (localStorage 7 ngày) + "Bỏ hết", mở lại hộp chọn clip thấy các clip đã chọn; loạt lồng tiếng có "⏸ Dừng sau video này" (bỏ video đang chờ, video đang làm làm xong) + "■ Dừng ngay cả loạt" (trang Lồng tiếng và thanh lồng tiếng ở Cào video kênh). Sửa luôn ô Template ở trang Lồng tiếng (chữ gợi ý dính vào nhãn). `lib/rangePick.ts` (mới), `QuicktoolApp.tsx`, `GrabPage.tsx`, `ClipPickDialog.tsx`, `VideoHubPage.tsx`, `DubPage.tsx`, `api/dub.ts`, `api/grab.ts`, `quicktool.css`, `videohub.css`, `dub.css`, `services/dub.py` (`stop_batch`, `_QUEUE_LOCK`), `services/grab_dub.py`, `routes/dub.py`, `routes/grab.py`. Test mới + dub / grab / cắt / chỉnh sửa / running 100 pass, `tsc` sạch; Playwright trên agent QC 8534: dải Shift ở thư viện (4 clip), checkbox Shift, tab video không có trên máy, hộp chọn clip, danh sách Xử lý video còn sau khi rời trang, Cào video kênh; loạt 3 video thật (chỉ phụ đề): bấm "Dừng sau video này" → 2 video chờ thành "đã dừng", video 1 làm xong rồi mở trình chỉnh sửa. Đánh giá tính năng "AI rà chất lượng dịch + lồng tiếng": làm được → làm luôn (dòng dưới).
+- **1/12** — **🔍 AI rà chất lượng bản dịch + giọng đọc** (tuỳ chọn, chỉ chạy khi bấm, xem Chỗ cần biết): `services/dub_review.py` (mới), `dub.py` (`voice_fit`), `routes/dub.py` (`/jobs/{id}/review`), `plans.py`, `op_tracker.py`, `api/dub.ts`, `dub/editor/ReviewPanel.tsx` (mới), `DubEditor.tsx`, `Inspector.tsx`, `editor.css`. Test `test_dub_review.py` 5 + lồng tiếng / tên riêng / editor pass, `tsc` sạch; Playwright trên agent QC 8534 với Gemini thật. Người dùng bảo push + phát hành → bản **2.3.2** (gộp cả thao tác chọn / dừng loạt ở dòng trên; số phiên bản ở 8 file, tag `v2.3.2`). Chưa thử trong app cài.

@@ -285,6 +285,44 @@ async def check_names(job_id: str, body: NamesBody) -> dict[str, Any]:
     return {"fixes": {str(i): text for i, text in sorted(fixes.items())}, "names": names}
 
 
+class ReviewCue(BaseModel):
+    start: float = 0
+    end: float = 0
+    src: str = Field(default="", max_length=2000)
+    text: str = Field(default="", max_length=2000)
+
+
+class ReviewBody(BaseModel):
+    # the lines as they stand in the editor (unsaved edits, split / merged lines included); None = the saved ones
+    cues: Optional[list[ReviewCue]] = Field(default=None, max_length=2000)
+    # the editor's mode / subtitle language when changed there and not exported yet
+    mode: Optional[str] = Field(default=None, max_length=8)
+    lang: Optional[str] = Field(default=None, max_length=8)
+
+
+@router.post("/jobs/{job_id}/review")
+async def review_lines(job_id: str, body: ReviewBody) -> dict[str, Any]:
+    """"🔍 AI rà chất lượng" (optional, on request): the lines that read wrong (meaning, too literal, unnatural,
+    forms of address, too long for their time) with a better line each, and what the last render measured (a voice
+    sped up a lot, a line left silent, a subtitle too fast to read). Nothing is saved — the editor puts the chosen
+    lines in (one undo step) and the next export reads them. → {items, checked, ai, note}"""
+    from flowboard.services import dub_review
+
+    job = _job(job_id)
+    cues = [c.model_dump() for c in body.cues] if body.cues is not None else [s.public() for s in job.segments]
+    if not cues:
+        raise HTTPException(400, "Video này chưa có câu nào")
+    mode = dub.normalize_mode(body.mode or job.mode)
+    lang = "vi" if mode == "dub" else dub.normalize_sub_lang(body.lang or job.sub_lang)
+    if lang in ("orig", "none"):
+        raise HTTPException(400, "Phụ đề đang là lời gốc (không dịch) nên không có bản dịch để rà — chọn ngôn ngữ phụ đề trước.")
+    try:
+        return await dub_review.review(cues, voice_fit=job.voice_fit, duration_s=job.duration_s, title=job.title,
+                                       language=job.language, target=lang, dub_mode=mode == "dub")
+    except dub_review.ReviewError as exc:
+        raise HTTPException(400, f"Không rà được: {exc}")
+
+
 @router.post("/jobs/{job_id}/subtitles")
 async def subtitle_language(job_id: str, body: SubLangBody) -> dict[str, Any]:
     """The editor's "Ngôn ngữ phụ đề": every line in another language from the source words (Google Dịch, or the
@@ -655,6 +693,19 @@ def delete_jobs(body: DeleteJobsBody) -> dict[str, Any]:
 @router.post("/jobs/{job_id}/stop")
 def stop(job_id: str) -> dict[str, Any]:
     return dub.stop_job(_job(job_id)).public()
+
+
+class StopBatchBody(BaseModel):
+    # False: the video being dubbed finishes, the ones waiting are dropped; True: that one stops at once too
+    now: bool = False
+
+
+@router.post("/batches/{batch_id}/stop")
+def stop_batch(batch_id: str, body: StopBatchBody) -> dict[str, Any]:
+    try:
+        return dub.stop_batch(batch_id[:40], now=body.now)
+    except dub.DubError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 # ── "📚 Thư viện link": links imported from .txt / .md files, queued for dubbing (services/dub_links) ──

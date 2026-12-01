@@ -164,7 +164,8 @@ export interface DubNowOptions {
 /** Download what is missing and hand the videos to the dubbing queue — the cards follow them (`getGrabWork`). */
 export const dubGrabNow = (ids: number[], o: DubNowOptions) =>
   post<{ queued: number; skipped: number }>("/api/grab/dub", { ids, ...o });
-export const stopGrabDub = () => post<{ dropped: number; stopped: number }>("/api/grab/dub/stop", {});
+/** ``now`` false: the video being dubbed finishes, only the waiting / downloading ones are dropped. */
+export const stopGrabDub = (now = true) => post<{ dropped: number; stopped: number; left: number }>("/api/grab/dub/stop", { now });
 
 export const grabThumbUrl = (id: number) => `/api/grab/videos/${id}/thumb`;
 export const grabAvatarUrl = (id: number) => `/api/grab/channels/${id}/avatar`;

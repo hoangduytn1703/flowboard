@@ -465,6 +465,37 @@
   background: rgba(255, 255, 255, 0.03); color: inherit; font-size: 14px; }
 .dx-names__list span { color: var(--muted, #9aa3b2); }
 
+/* "🔍 AI rà chất lượng" (top of "📜 Các câu"; optional — runs on request) */
+.dx-review { border-bottom: 1px solid var(--border, #2c313d); padding-bottom: 10px; margin-bottom: 8px; }
+.dx-review .dx-names__head { align-items: flex-start; }
+.dx-review .dx-names__head > button { flex-shrink: 0; white-space: nowrap; }
+.dx-review__opt { display: block; margin-top: 1px; font-size: 11.5px; font-weight: 500; color: var(--muted, #9aa3b2); }
+.dx-review__sum { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
+  margin: 6px 0; font-size: 13.5px; }
+.dx-review__sumbtns { display: inline-flex; align-items: center; gap: 10px; }
+.dx-review__list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px;
+  max-height: 420px; overflow-y: auto; }
+.dx-review__list li { padding: 8px 10px; border: 1px solid #3a4050; border-radius: 9px; background: rgba(255, 255, 255, 0.02); }
+.dx-review__list li.is-used { border-color: rgba(74, 222, 128, 0.5); }
+.dx-review__list li.is-skipped, .dx-review__list li.is-stale { opacity: 0.55; }
+.dx-review__top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
+.dx-review__no { padding: 0; border: 0; background: none; color: var(--qt-accent, #ff6a2b); font: inherit; font-size: 13px;
+  font-weight: 700; cursor: pointer; }
+.dx-review__no:hover { text-decoration: underline; }
+.dx-review__chip { padding: 1px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: rgba(251, 191, 36, 0.14); color: #fbbf24; }
+.dx-review__chip--meaning, .dx-review__chip--silent, .dx-review__chip--untranslated { background: rgba(248, 113, 113, 0.15); color: #f87171; }
+.dx-review__chip--rushed, .dx-review__chip--fast_sub, .dx-review__chip--long { background: rgba(96, 165, 250, 0.15); color: #93c5fd; }
+.dx-review__note { margin: 2px 0; font-size: 13px; color: var(--text, #e5e7eb); }
+.dx-review__src { margin: 2px 0 4px; font-size: 12.5px; color: var(--muted, #9aa3b2); overflow-wrap: anywhere; }
+.dx-review__diff { display: flex; flex-direction: column; gap: 3px; margin: 4px 0; }
+.dx-review__old, .dx-review__new { margin: 0; font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.dx-review__old { color: var(--muted, #9aa3b2); }
+.dx-review__new { color: #4ade80; }
+.dx-review__old span, .dx-review__new span { display: inline-block; min-width: 62px; margin-right: 6px; font-size: 11.5px;
+  font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em; opacity: 0.75; }
+.dx-review__btns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.dx-review__done { font-size: 12.5px; color: var(--muted, #9aa3b2); }
+
 /* ───────────────────────────────────────────────────────────────────────────
    CapCut-style layout (10/11): tools on the left, the player in the middle, the details of what is selected on the
    right, the timeline with its own toolbar underneath. Neutral dark greys, one accent. Later rules win over the

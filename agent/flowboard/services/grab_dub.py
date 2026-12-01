@@ -99,9 +99,10 @@ def start(ids: list[int], options: dict[str, Any]) -> dict[str, int]:
     return {"queued": queued, "skipped": skipped}
 
 
-def stop_all() -> dict[str, int]:
+def stop_all(*, now: bool = True) -> dict[str, int]:
     """"Dừng tất cả": the videos not handed over yet are dropped (their downloads stopped), the dub jobs started
-    from the grab list that still run or wait are stopped."""
+    from the grab list that still run or wait are stopped. ``now=False`` ("dừng sau video đang làm"): the video being
+    dubbed right now finishes, only the waiting ones go. → ``{dropped, stopped, left}``."""
     from flowboard.services import dub
 
     owner, dropped = grab._owner(), []
@@ -113,15 +114,19 @@ def stop_all() -> dict[str, int]:
                 ITEMS.pop(key, None)
     if dropped:
         grab.stop_downloads(dropped)
-    stopped = 0
+    stopped = left = 0
     work = grab.work_of_videos()
     for view in work.values():
         d = view.get("dub") or {}
         job = dub.JOBS.get(str(d.get("id") or ""))
-        if d.get("state") == "running" and job is not None:
-            dub.stop_job(job)
-            stopped += 1
-    return {"dropped": len(dropped), "stopped": stopped}
+        if d.get("state") != "running" or job is None:
+            continue
+        if not now and job.status in ("running", "rendering"):
+            left += 1  # the one being dubbed: let it finish
+            continue
+        dub.stop_job(job)
+        stopped += 1
+    return {"dropped": len(dropped), "stopped": stopped, "left": left}
 
 
 def _work() -> None:

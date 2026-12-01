@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { NamesPanel, type NamesCtl } from "./NamesPanel";
+import { ReviewPanel, type ReviewCtl } from "./ReviewPanel";
 import {
   DEFAULT_BLUR, DEFAULT_LAYOUT, emphasisY, HL_Y_MAX, HL_Y_MIN, layoutBlurs, linesAreVietnamese, MAX_BLURS, SUB_LANGS,
   normReveal, normSubFont, SUB_REVEALS, subLangName, SUBFONT_BORDER_MAX, withBlurs,
@@ -62,7 +63,7 @@ export function Inspector({
   tab, onTab, selected, onSelect, cues, origin, onCueText, onCueTiming, onPlayCue,
   layout, onLayout, style, onStyle, styles, status, out, onOut, orientation,
   readOnly, focusText, onDetect, detecting, activeCue, onPickCue,
-  scope, onScope, onGeom, onApplyAll, onClearLook, onClearAll, customCount, hl, cutPane, lang, names, cutPart = false, bare = false,
+  scope, onScope, onGeom, onApplyAll, onClearLook, onClearAll, customCount, hl, cutPane, lang, names, review, cutPart = false, bare = false,
 }: {
   /** only the open tab's content — the editor draws the tab rails itself (tools on the left, details on the right) */
   bare?: boolean;
@@ -109,6 +110,8 @@ export function Inspector({
           hear?: { state: string; progress: number; error: string; start: () => void; stop: () => void } };
   /** "🔤 Tên riêng" (top of "📜 Các câu") */
   names: NamesCtl;
+  /** "🔍 AI rà chất lượng" (top of "📜 Các câu"; optional, runs on request) */
+  review: ReviewCtl;
   /** a part of "✂️ Cắt video": no voice-over, subtitles optional ("Không có phụ đề"), no "✂️ Cắt" tab */
   cutPart?: boolean;
 }) {
@@ -332,6 +335,7 @@ export function Inspector({
         {tab === "list" && (
           <>
             {names.voiced && names.voiceNote && <div className="dx-insp__warn">⚠ {names.voiceNote}</div>}
+            <ReviewPanel ctl={review} readOnly={readOnly} />
             <NamesPanel ctl={names} readOnly={readOnly} />
             <CueList cues={cues} origin={origin} selected={i} active={activeCue} readOnly={readOnly}
                      onPick={onPickCue} onText={onCueText} />

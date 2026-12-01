@@ -94,7 +94,7 @@ _rule(r"^/api/dub/status$", None)                       # Bước 4 asks whether
 _rule(r"^/api/dub/addon(/|$)", None)                    # machine setup: dubbing, cutting by the words, VieNeu voices
 _rule(r"^/api/dub/remotion-addon(/|$)", None)           # machine setup: the Remotion subtitle engine
 # "✂️ Cắt video" edits its parts in the dubbing editor: the editor's own routes serve both tools
-_rule(r"^/api/dub/jobs/[0-9a-f]+(/(render|subtitles|highlights/pick|names|stop|nosub|voice|bgm|filmstrip\.jpg|wave\.png))?$", ("dub", "cut"))
+_rule(r"^/api/dub/jobs/[0-9a-f]+(/(render|subtitles|highlights/pick|names|review|stop|nosub|voice|bgm|filmstrip\.jpg|wave\.png))?$", ("dub", "cut"))
 _rule(r"^/api/dub/(mascot|background|decor)(/|$)", ("dub", "cut"))
 _rule(r"^/api/dub(/|$)", "dub")
 _rule(r"^/api/cut/clips$", ("cut", "dub"))               # the dubbing page picks videos from "Clip của tôi"

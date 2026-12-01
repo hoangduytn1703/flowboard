@@ -23,6 +23,8 @@
 .qt-dub__batch li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; }
 .qt-dub__batch li.is-done { border-color: rgba(34, 197, 94, 0.45); }
 .qt-dub__batch li.is-error { border-color: rgba(239, 68, 68, 0.55); }
+.qt-dub__batch li.is-stopped { border-color: var(--border); opacity: 0.7; }
+.qt-dub__batchstop { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .qt-dub__batch li.is-running, .qt-dub__batch li.is-rendering { border-color: rgba(255, 106, 43, 0.6); }
 .qt-dub__batchno { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px; background: #1c2029; border: 1px solid var(--border); }
 .qt-dub__batchbody { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }

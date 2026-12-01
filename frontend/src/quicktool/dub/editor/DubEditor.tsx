@@ -5,8 +5,8 @@ import { detectBands } from "../../../api/clean";
 import {
   canvasSize, carryTexts, checkDubNames, DEFAULT_BLUR, dubFilmstripUrl, getDubJob, dubSubtitleLines, dubWaveUrl, layoutBlurs, linesAreVietnamese, MAX_BLURS,
   normHighlights, normLayout, normNames, normSpeed, normVolume, pickDubHighlights, renderDub, SPEED_MARKS, SPEED_MAX, SPEED_MIN, speedLabel, VOLUME_MARKS, VOLUME_MAX, volumeLabel, stopDub, subLangName,
-  withBlurs, withTextSlots,
-  type DubEngine, type DubHighlights, type DubJob, type DubLayout, type DubName, type DubRender, type DubStatus, type DubText, type SubLang,
+  reviewDubLines, withBlurs, withTextSlots,
+  type DubEngine, type DubReview, type DubHighlights, type DubJob, type DubLayout, type DubName, type DubRender, type DubStatus, type DubText, type SubLang,
 } from "../../../api/dub";
 import { AdjustPane, TextPane } from "./TextPane";
 import { TickRange } from "../../../components/TickRange";
@@ -188,6 +188,10 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
   const [picking, setPicking] = useState(false);
   const [langBusy, setLangBusy] = useState(false);
   const [namesBusy, setNamesBusy] = useState(false);
+  // "🔍 AI rà chất lượng" (optional, on request): the last check and what the seller did with each suggestion
+  const [review, setReview] = useState<DubReview | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewSkipped, setReviewSkipped] = useState<Record<number, true>>({});
   // "🎧 Nghe lời": a video brought in without its words ("🎞 Chỉnh sửa video") gets them when subtitles are wanted
   const [hear, setHear] = useState<HearState>({ state: "", progress: 0, error: "" });
   const canHear = job.kind === "cut" && job.segments.length === 0;
@@ -626,6 +630,50 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
       setNamesBusy(false);
     }
   }
+  /** A line picked from a list: selected, and the playhead moved onto it when it is elsewhere. */
+  function pickCue(i: number) {
+    setSel({ kind: "cue", i });
+    const c = docRef.current.cues[i];
+    if (c && (timeRef.current < c.start || timeRef.current >= c.end)) stage.current?.seek(c.start + 0.01);
+  }
+  /** "🔍 AI rà chất lượng": optional, only on this button — the lines that read wrong, with a better line each, and what
+   *  the last export measured. Nothing changes until a suggestion is taken. */
+  async function runReview() {
+    if (reviewBusy) return;
+    setReviewBusy(true);
+    try {
+      const r = await reviewDubLines(job.job_id, docRef.current.cues, out.mode, docRef.current.lang);
+      setReview(r);
+      setReviewSkipped({});
+      const withFix = r.items.filter((it) => it.fix).length;
+      if (!r.ai) toast.warning(r.note || "AI không rà được — chỉ hiện các lỗi đo được.");
+      else toast.success(r.items.length
+        ? `AI chỉ ra ${r.items.length} câu nên xem lại${withFix ? `, ${withFix} câu có câu đề xuất` : ""} — xem ở “📜 Các câu”.`
+        : `Đã rà ${r.checked} câu — không thấy câu nào cần sửa.`);
+    } catch (e) {
+      toast.error(errMessage(e));
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+  /** Take the AI's line for these lines (one undo step) — only where the line still says what was checked. */
+  function takeReview(lines: number[]) {
+    if (!review) return;
+    const byLine = new Map(review.items.map((it) => [it.line, it]));
+    const cur = docRef.current.cues;
+    const ok = lines.filter((i) => { const it = byLine.get(i); return !!it?.fix && cur[i]?.text === it.text; });
+    if (!ok.length) { toast.info("Các câu đó đã được sửa khác — không thay nữa."); return; }
+    change((d) => ({ ...d, cues: d.cues.map((c, i) => (ok.includes(i) ? { ...c, text: byLine.get(i)!.fix! } : c)) }));
+    if (ok.length > 1) toast.success(`Đã thay ${ok.length} câu theo đề xuất — Ctrl+Z để bỏ, rồi bấm Xuất lại video.`);
+  }
+  const reviewBlocked = !doc.cues.some((c) => c.text.trim()) ? "Video chưa có câu nào để rà."
+    : subOnly && (doc.lang === "orig" || doc.lang === "none")
+      ? "Phụ đề đang là lời gốc / tắt — không có bản dịch để rà. Chọn ngôn ngữ phụ đề trước." : "";
+  const reviewCtl = {
+    run: () => void runReview(), busy: reviewBusy, result: review, current: (i: number) => doc.cues[i]?.text,
+    skipped: reviewSkipped, use: takeReview, skip: (i: number) => setReviewSkipped((m) => ({ ...m, [i]: true as const })),
+    pick: pickCue, close: () => { setReview(null); setReviewSkipped({}); }, blocked: reviewBlocked,
+  };
   const nounOf = isCut ? "video" : "clip";
   async function close() {
     if (dirty || drafted.length) {
@@ -909,7 +957,7 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
           onClearLook={clearLook}
           onClearAll={clearAllLooks}
           customCount={customCount}
-          onPickCue={(i) => { setSel({ kind: "cue", i }); const c = doc.cues[i]; if (c && (timeRef.current < c.start || timeRef.current >= c.end)) stage.current?.seek(c.start + 0.01); }}
+          onPickCue={pickCue}
           hl={{
             value: doc.highlights, set: setHl, pick: () => void pickHl(), picking, addAtNow: addPointAtNow, setPoint, removePoint, now: time,
             onPickPoint: (i) => { setSel({ kind: "hl", i }); const p = doc.highlights.points[i]; if (p) stage.current?.seek(p.at + 0.01); },
@@ -919,6 +967,7 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
             value: doc.names, set: (names, key) => change((d) => ({ ...d, names }), key), check: () => void checkNames(),
             checking: namesBusy, note: job.names_note ?? "", voiced: !subOnly, voiceNote: job.voice_note ?? "",
           }}
+          review={reviewCtl}
           cutPart={isCut}
           cutPane={isCut ? null : (
             <CutPane job={job} cues={doc.cues} duration={total} now={time} dirty={dirty} readOnly={readOnly}
@@ -1044,7 +1093,7 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
           onClearLook={clearLook}
           onClearAll={clearAllLooks}
           customCount={customCount}
-          onPickCue={(i) => { setSel({ kind: "cue", i }); const c = doc.cues[i]; if (c && (timeRef.current < c.start || timeRef.current >= c.end)) stage.current?.seek(c.start + 0.01); }}
+          onPickCue={pickCue}
           hl={{
             value: doc.highlights, set: setHl, pick: () => void pickHl(), picking, addAtNow: addPointAtNow, setPoint, removePoint, now: time,
             onPickPoint: (i) => { setSel({ kind: "hl", i }); const p = doc.highlights.points[i]; if (p) stage.current?.seek(p.at + 0.01); },
@@ -1054,6 +1103,7 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
             value: doc.names, set: (names, key) => change((d) => ({ ...d, names }), key), check: () => void checkNames(),
             checking: namesBusy, note: job.names_note ?? "", voiced: !subOnly, voiceNote: job.voice_note ?? "",
           }}
+          review={reviewCtl}
           cutPart={isCut}
           cutPane={isCut ? null : (
             <CutPane job={job} cues={doc.cues} duration={total} now={time} dirty={dirty} readOnly={readOnly}

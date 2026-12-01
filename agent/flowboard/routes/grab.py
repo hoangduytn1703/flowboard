@@ -209,11 +209,16 @@ async def dub_now(body: DubNowBody) -> dict[str, Any]:
         raise HTTPException(400, str(exc))
 
 
+class DubStopBody(BaseModel):
+    # True (the old call, no body): everything stops at once; False: the video being dubbed finishes first
+    now: bool = True
+
+
 @router.post("/dub/stop")
-def dub_stop() -> dict[str, Any]:
+def dub_stop(body: Optional[DubStopBody] = None) -> dict[str, Any]:
     from flowboard.services import grab_dub
 
-    return grab_dub.stop_all()
+    return grab_dub.stop_all(now=body.now if body is not None else True)
 
 
 @router.post("/download")

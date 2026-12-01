@@ -19,6 +19,32 @@ type Action = "dub" | "sub" | "cut" | "edit" | "clean";
 
 interface Video { key: string; name: string; media_id?: string; board_id?: number; state: "up" | "ready" | "error"; error?: string }
 
+/** The links and videos brought in stay when the page is left and opened again (or the app restarted) — until used up
+ *  with "Bỏ hết", or a week later. Uploads still running are not kept (their file never arrived). */
+const KEEP_KEY = "dflow.videohub.v1";
+const KEEP_MS = 7 * 24 * 3600 * 1000;
+function loadKept(): { links: string[]; videos: Video[] } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEEP_KEY) || "null") as { at?: number; links?: unknown; videos?: unknown } | null;
+    if (!raw || typeof raw.at !== "number" || Date.now() - raw.at > KEEP_MS) return { links: [""], videos: [] };
+    const links = Array.isArray(raw.links) ? raw.links.filter((l): l is string => typeof l === "string").slice(0, 10) : [];
+    const videos = Array.isArray(raw.videos)
+      ? (raw.videos as Video[]).filter((v) => v && typeof v.key === "string" && typeof v.media_id === "string" && v.state === "ready").slice(0, 60)
+      : [];
+    return { links: links.length ? links : [""], videos };
+  } catch {
+    return { links: [""], videos: [] };
+  }
+}
+function saveKept(links: string[], videos: Video[]) {
+  try {
+    const keep = videos.filter((v) => v.state === "ready" && v.media_id);
+    const ls = links.map((l) => l.trim()).filter(Boolean);
+    if (!keep.length && !ls.length) localStorage.removeItem(KEEP_KEY);
+    else localStorage.setItem(KEEP_KEY, JSON.stringify({ at: Date.now(), links: ls, videos: keep }));
+  } catch { /* private window / storage full: the list just isn't kept */ }
+}
+
 const MAX_DUB_LINKS = 5;
 const MAX_DUB_VIDEOS = 10;
 const MAX_CUT = 10;
@@ -42,8 +68,14 @@ export function VideoHubPage() {
   const cleanOn = useFeature("clean");
   const grabOn = useFeature("grab");
   const want = params.get("do") as Action | null;
-  const [links, setLinks] = useState<string[]>([""]);
-  const [videos, setVideos] = useState<Video[]>([]);
+  const [kept] = useState(loadKept);
+  const [links, setLinks] = useState<string[]>(kept.links);
+  const [videos, setVideos] = useState<Video[]>(kept.videos);
+  useEffect(() => { saveKept(links, videos); }, [links, videos]);
+  function clearAll() {
+    setLinks([""]);
+    setVideos((vs) => vs.filter((v) => v.state === "up"));  // a file still going up stays (its upload goes on)
+  }
   const [pickOpen, setPickOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [going, setGoing] = useState<Action | null>(null);
@@ -108,15 +140,21 @@ export function VideoHubPage() {
       }
     }
   }
+  /** The picker opens with the clips already on the list ticked: what it gives back is the new set of clips
+   *  (unticked ones leave the list, new ones join at the end; files from this machine are not touched). */
   function addClips(clips: PickedClip[]) {
     setPickOpen(false);
     setVideos((vs) => {
-      const have = new Set(vs.map((v) => v.board_id).filter(Boolean));
+      const want = new Set(clips.map((c) => c.board_id));
+      const kept = vs.filter((v) => !v.board_id || want.has(v.board_id));
+      const have = new Set(kept.map((v) => v.board_id).filter(Boolean));
       const add = clips.filter((c) => !have.has(c.board_id))
         .map((c) => ({ key: `c${c.board_id}`, name: c.name, media_id: c.media_id, board_id: c.board_id, state: "ready" as const }));
-      return [...vs, ...add];
+      return [...kept, ...add];
     });
   }
+  const pickedClips: PickedClip[] = videos.filter((v) => v.board_id && v.media_id)
+    .map((v) => ({ board_id: v.board_id!, name: v.name, media_id: v.media_id! }));
   function onDrop(e: DragEvent<HTMLDivElement>) {
     if (!e.dataTransfer.types.includes("Files")) return;
     e.preventDefault();
@@ -212,6 +250,15 @@ export function VideoHubPage() {
             {grabOn && <button type="button" className="qt-btn qt-btn--ghost" onClick={() => navigate("/tools/grab")}
                                title="Quét kênh TikTok / YouTube / Douyin, lọc video nhiều view rồi gửi sang đây">📡 Lấy từ kênh…</button>}
           </div>
+          {(videos.length > 0 || cleanLinks.length > 0) && (
+            <div className="vh__listhead">
+              <span>
+                {[cleanLinks.length ? `${cleanLinks.length} link` : "", videos.length ? `${videos.length} video` : ""].filter(Boolean).join(" + ")}
+                {" "}<small>· vẫn giữ khi bạn rời trang này và quay lại</small>
+              </span>
+              <button type="button" className="qt-link" onClick={clearAll}>Bỏ hết</button>
+            </div>
+          )}
           {videos.length > 0 && (
             <ul className="vh__videos" aria-live="polite">
               {videos.map((v) => (
@@ -250,7 +297,8 @@ export function VideoHubPage() {
         </section>
       </div>
       {pickOpen && (
-        <ClipPickDialog everyClip max={MAX_EDIT_TOGETHER} initial={[]} onClose={() => setPickOpen(false)} onPick={addClips} />
+        <ClipPickDialog everyClip max={Math.max(pickedClips.length, MAX_EDIT_TOGETHER - (videos.length - pickedClips.length))}
+                        initial={pickedClips} allowEmpty onClose={() => setPickOpen(false)} onPick={addClips} />
       )}
     </>
   );

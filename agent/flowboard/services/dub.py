@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -1237,6 +1238,10 @@ class Job:
     names_note: str = ""
     #: lines the voice could not read and left silent (silent_note), "" = every line has its voice
     voice_note: str = ""
+    #: how the voice fitted each line at the last render: [{i, text, need}] (need = natural voice length / the time the
+    #: line has, > 1 means it was sped up) and [{i, text, silent: True}] for a line the voice could not read. Read by
+    #: "🔍 AI rà chất lượng" (services/dub_review); an entry only counts while line ``i`` still has that ``text``.
+    voice_fit: list[dict] = field(default_factory=list)
     #: "✂️ Cắt thành nhiều video" (services/dub_split): the rows being edited [{start, end, title}] and the parts
     #: cut so far [{index, start, end, title, media_id, board_id, at}]
     cuts: list[dict] = field(default_factory=list)
@@ -1863,10 +1868,12 @@ def _voice_pieces(job: Job) -> list[tuple[float, Path, float]]:
     job.voice_note = silent_note([spoken[i] for i in silent], [where[id(spoken[i])] for i in silent])
     if silent:
         logger.warning("dub %s: %d line(s) left silent: %s", job.id, len(silent), job.voice_note)
+    fitted: dict[int, dict] = {}  # filled by fit() below (one thread per line): how the voice met each line
 
     def fit(i: int) -> tuple[float, Path, float]:
         seg, narr = spoken[i], narrations[i]
         if narr is None:  # a silent slot as long as the line, so its subtitle keeps its time
+            fitted[i] = {"i": where[id(seg)], "text": seg.text, "silent": True}
             span = max(MIN_SLOT_S, seg.end - seg.start)
             wav = job.work / f"v{i:03d}.wav"
             err = _run([ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", f"{span:.3f}",
@@ -1882,7 +1889,9 @@ def _voice_pieces(job: Job) -> list[tuple[float, Path, float]]:
             raise DubError(f"không chuyển được giọng câu {i + 1}: {err}")
         natural = tts._probe_duration(trimmed) or narr.duration
         # the line may run into the pause before the next one before it has to be sped up
-        factor = speedup_for(natural, line_window(spoken, i, job.duration_s))
+        window = line_window(spoken, i, job.duration_s)
+        factor = speedup_for(natural, window)
+        fitted[i] = {"i": where[id(seg)], "text": seg.text, "need": round(natural / window, 2) if window > 0 else 1.0}
         wav = job.work / f"v{i:03d}.wav"
         if factor > 1.0:
             err = _run([ffmpeg, "-y", "-v", "error", "-i", str(trimmed), "-af", f"atempo={factor}", "-c:a", "pcm_s16le", str(wav)], 120)
@@ -1899,6 +1908,7 @@ def _voice_pieces(job: Job) -> list[tuple[float, Path, float]]:
 
     with ThreadPoolExecutor(max_workers=CONVERT_PARALLEL) as pool:
         pieces.extend(pool.map(fit, range(len(spoken))))
+    job.voice_fit = [fitted[k] for k in sorted(fitted)]
     return pieces
 
 
@@ -2571,7 +2581,8 @@ def persist(job: Job) -> None:
     try:
         work = job.work or (_jobs_root() / job.id)
         work.mkdir(parents=True, exist_ok=True)
-        data = job.public() | {"started_at": job.started_at, "auto_render": job.auto_render, "outputs": job.outputs[-30:]}
+        data = job.public() | {"started_at": job.started_at, "auto_render": job.auto_render, "outputs": job.outputs[-30:],
+                               "voice_fit": job.voice_fit[:MAX_CUES]}
         (work / "job.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     except OSError as exc:  # noqa: BLE001 — persistence is best effort
         logger.warning("dub: could not persist job %s: %s", job.id, exc)
@@ -2607,6 +2618,7 @@ def _job_from_dict(d: dict, work: Path, fallback_time: float) -> Job:
               mode=normalize_mode(d.get("mode")), sub_lang=normalize_sub_lang(d.get("sub_lang")),
               names=dub_names.normalize_names(d.get("names")), names_note=str(d.get("names_note") or ""),
               voice_note=str(d.get("voice_note") or ""),
+              voice_fit=[v for v in d.get("voice_fit") or [] if isinstance(v, dict)][:MAX_CUES],
               cuts=[c for c in d.get("cuts") or [] if isinstance(c, dict)],
               parts=[p for p in d.get("parts") or [] if isinstance(p, dict)],
               kind=str(d.get("kind") or ""), cut=dict(d.get("cut")) if isinstance(d.get("cut"), dict) else {},
@@ -2710,17 +2722,52 @@ def apply_look(job: Job, look: dict[str, Any]) -> None:
     job.highlights = {**normalize_highlights(look.get("highlights")), "points": [], "picked": ""}
 
 
+STOPPED = "Đã dừng theo yêu cầu"
+
+
+def _drop_queued(job: Job) -> bool:
+    """End a job still waiting its turn (under ``_QUEUE_LOCK``, so the queue cannot hand it to a worker meanwhile)."""
+    with _QUEUE_LOCK:
+        if job.status != "queued":
+            return False
+        job.status, job.error, job.phase = "error", STOPPED, "Đã dừng"
+        job._render_only = False  # type: ignore[attr-defined]
+    persist(job)
+    return True
+
+
 def stop_job(job: Job) -> Job:
     """"Dừng": a job still waiting its turn ends right here; a running one is told to stop — every long step (download,
     Whisper, the voice, the encoder) checks a few times a second and kills what it runs."""
-    if job.status == "queued":
-        job.status, job.error, job.phase = "error", "Đã dừng theo yêu cầu", "Đã dừng"
-        job._render_only = False  # type: ignore[attr-defined]
-        persist(job)
+    if _drop_queued(job):
         _pump()
     elif job.status in ("running", "rendering"):
         job.stop = True
     return job
+
+
+def stop_batch(batch_id: str, *, now: bool = False) -> dict[str, int]:
+    """Stop a batch of videos. By default the video being dubbed right now finishes (its voice, subtitles, clip) and
+    only the ones still waiting their turn are dropped; ``now`` also stops that one at once.
+    → ``{dropped, stopped, left}`` (``left`` = still working: the video let finish)."""
+    batch_id = (batch_id or "").strip()
+    if not batch_id:
+        raise DubError("Thiếu mã loạt video")
+    jobs = [j for j in JOBS.values() if j.batch_id == batch_id]
+    if not jobs:
+        raise DubError("Không thấy loạt video này")
+    dropped = sum(1 for j in jobs if _drop_queued(j))
+    stopped = left = 0
+    for j in jobs:
+        if j.status in ("running", "rendering"):
+            if now:
+                j.stop = True
+                stopped += 1
+            else:
+                left += 1
+    if dropped:
+        _pump()
+    return {"dropped": dropped, "stopped": stopped, "left": left}
 
 
 def start_job(*, url: Optional[str], source_media_id: Optional[str], voice: str, keep_bgm: bool, style: str,
@@ -2762,6 +2809,9 @@ def start_job(*, url: Optional[str], source_media_id: Optional[str], voice: str,
 #: 10 videos sent at once from "📡 Cào video kênh" / "Clip của tôi" + room for the link library's one waiting
 MAX_QUEUE = 12
 _LOOP: Optional[asyncio.AbstractEventLoop] = None
+#: claiming the next queued job and dropping a queued one happen under this lock (the event loop and the worker
+#: thread both pump), so a job being stopped is never handed to a worker at the same moment
+_QUEUE_LOCK = threading.RLock()
 #: called when nobody waits in the queue (the link library's feeder, services/dub_links) — it may start a job
 FEEDER: Optional[Callable[[], None]] = None
 
@@ -2793,21 +2843,22 @@ def _pump() -> None:
         pass  # worker thread: reuse the loop remembered from the request
     if FEEDER is not None and not queued_jobs():
         FEEDER()  # may start_job → _pump again (re-entrant: the queue is no longer empty, so no loop)
-    waiting = queued_jobs()
-    if running_job() is not None or not waiting:
+    with _QUEUE_LOCK:
+        waiting = queued_jobs()
+        if running_job() is not None or not waiting:
+            for i, j in enumerate(waiting):
+                j.phase = "Chờ đến lượt" if i == 0 else f"Chờ đến lượt ({i} video trước)"
+            return
+        nxt, waiting = waiting[0], waiting[1:]
         for i, j in enumerate(waiting):
-            j.phase = "Chờ đến lượt" if i == 0 else f"Chờ đến lượt ({i} video trước)"
-        return
-    nxt, waiting = waiting[0], waiting[1:]
-    for i, j in enumerate(waiting):
-        j.phase = f"Chờ đến lượt ({i + 1} video trước)"
-    # a part of "✂️ Cắt video" renders even with no lines (a video with no speech, or no Whisper on this machine)
-    render = (bool(nxt.segments) or nxt.kind == "cut") and nxt.src_path is not None and getattr(nxt, "_render_only", False)
-    # Claimed before the thread starts, so a second pump skips it. A re-render
-    # keeps the phase render_job set ("Đang in lại phụ đề" / "Đang render").
-    nxt.status = "rendering" if render else "running"
-    if not render:
-        nxt.phase = "Bắt đầu"
+            j.phase = f"Chờ đến lượt ({i + 1} video trước)"
+        # a part of "✂️ Cắt video" renders even with no lines (a video with no speech, or no Whisper on this machine)
+        render = (bool(nxt.segments) or nxt.kind == "cut") and nxt.src_path is not None and getattr(nxt, "_render_only", False)
+        # Claimed before the thread starts, so a second pump skips it. A re-render
+        # keeps the phase render_job set ("Đang in lại phụ đề" / "Đang render").
+        nxt.status = "rendering" if render else "running"
+        if not render:
+            nxt.phase = "Bắt đầu"
     persist(nxt)
     if _LOOP is not None and not _LOOP.is_closed():
         try:
@@ -2815,8 +2866,7 @@ def _pump() -> None:
             return
         except RuntimeError:  # the remembered loop's pool is shut down (a job started from a plain thread): a thread then
             pass
-    import threading  # no live loop (tests, or the request loop is gone): a plain thread
-
+    # no live loop (tests, or the request loop is gone): a plain thread
     threading.Thread(target=_run_job, args=(nxt, render), daemon=True).start()
 
 
