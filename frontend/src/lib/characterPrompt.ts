@@ -2,6 +2,7 @@ import {
   CHARACTER_COUNTRIES,
   CHARACTER_GENDERS,
   CHARACTER_VIBES,
+  isChildModel,
   type CountryKey,
   type GenderKey,
   type VibeKey,
@@ -47,6 +48,20 @@ export function buildCharacterPrompt(
   const preset = CHARACTER_VIBES.find((v) => v.key === vibe);
   const vibeTokens = (gender === "male" ? preset?.male : preset?.tokens) ?? [];
   const tail = extras.trim();
+  if (isChildModel(gender)) {
+    // A child: none of the makeup / styling looks, no "character" beauty framing — an ordinary dressed kid.
+    return [
+      `Natural daylight head-and-shoulders photo of an ordinary ${c ? c + " " : ""}${g} of about 6-8 years, taken by a parent at home`,
+      "the child faces the camera with a cheerful natural smile, head straight, both eyes visible",
+      `an everyday child with their own distinctive face (${ownTraits()}), natural skin, no makeup, not resembling any child actor or celebrity`,
+      "everyday child's haircut, a plain crew-neck cotton T-shirt",
+      tail || null,
+      "head and shoulders framing, centered, nothing covering the face, no glasses, no hat",
+      "soft window daylight, a plain light wall behind, photorealistic, candid, consistent character reference",
+    ]
+      .filter(Boolean)
+      .join(", ");
+  }
   // Pose anchor is front-loaded (right after subject) because diffusion
   // models weight earlier tokens more — vibe tokens like "editorial /
   // magazine beauty" otherwise pull toward fashion 3/4 turns. The trailing

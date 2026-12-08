@@ -335,6 +335,19 @@ của người dùng (console.neon.tech, secure.backblaze.com).
   là khuôn mặt (người lớn bình thường, không trông trẻ). Thêm: 4 video gửi lúc 14:37:37 khi lượt kiểm tra **còn đang chạy** (bị bỏ lần 1 lúc 14:37:31, worker
   đang thử lại, kết luận 14:39:30) — nên tốn thêm 4–8 phút chờ video chết. Giờ: câu lỗi tiếng Việt chỉ đúng chỗ, không gửi video khi đang kiểm tra, chạy tự
   động tự đổi gương mặt (xem "Kiểm tra với Flow"). Đọc log app: `D:\DFlowData\logs\agent.log` ("dropped by Flow … retrying once"). **18/11: kết luận "gương mặt" này có thể cũng sai** — từ 14/11 11:40 tab Flow đã ở tài khoản akiragosho2000 trong khi dự án ghim là của hoangduytn1703 (xem bẫy "Mọi video bị Flow bỏ…"), nên lượt kiểm tra gương mặt bị bỏ có thể vì lệch tài khoản. Chưa thử lại gương mặt đó khi đúng tài khoản.
+- **Flow KHÔNG chặn quần áo nữ — Flow chặn GƯƠNG MẶT trông như người mẫu / idol / influencer thật** (đo thật 6/12, project
+  `130873ad` tài khoản hoangduytn173, Omni Flash 8 s, cùng váy hồng): video **bị bỏ 2/2** (kể cả lượt worker tự thử lại) khi ảnh đầu có
+  mặt lộ rõ kiểu chụp quảng cáo — mặt idol nhìn thẳng trên nền studio, selfie gương sexy lộ mặt kiểu influencer. **Ra video** khi: gương
+  điện thoại che mặt (A), váy bodycon bó 2 dây hở vai nhưng mặt bị che (E), không có mặt trong khung (D), mặt mộc bình thường nhìn thẳng (F),
+  chân dung người mẫu Douyin của tool bản cũ lẫn bản sửa (P). Lời chuyển động "sexy" ("runs her hands down her curves, seductively") trên ảnh
+  bình thường vẫn ra → **lời prompt video không phải lý do, ảnh đầu mới là lý do**. Ảnh (Nano Banana Pro) không bị chặn ca nào. Cách "người
+  khác làm được" chính là kiểu UGC: che mặt bằng điện thoại, quay nghiêng, mặt người thường — không phải lách luật (bộ lọc nhắm vào
+  hình giống người thật / người nổi tiếng). Đã làm: tự vẽ lại cảnh giấu mặt khi bị bỏ (xem Chỗ cần biết → "Flow bỏ video → vẽ lại cảnh giấu
+  mặt"). Mỗi ca chỉ thử 1–2 lần (Flow chặn không đều), đừng coi một lần qua là chắc.
+  **Đo thêm khuya 6/12 (ghi trong comment của `clip_style.LOOK_RULES`, chi tiết không có trong log)**: người mẫu đẹp, kiểu lookbook, váy bó hở vai
+  đều qua; thứ Flow bỏ là clip **trông gợi dục** hoặc **giống người nổi tiếng** → luật cảnh giờ cho người mẫu nhìn camera, lộ mặt, nhưng cấm chữ
+  sexy / seductive / sultry / khoe đường cong / tạo dáng kiểu nội y / celebrity / idol / K-pop / influencer / famous. "Vẽ lại cảnh giấu mặt" vẫn là
+  đường cứu khi bị bỏ. Trẻ em: một bé ra 3/3, mẹ cạnh bé không chạm ra, **mẹ chỉnh vạt áo cho bé bị bỏ 2/2** — xem "Người mẫu trẻ em".
 - **Ảnh sản phẩm lấy từ shop có mặt người mẫu thật → Flow bỏ video** (đo thật 26/10): ảnh shop Đầm Bầu (2 mặt người mẫu Hàn +
   logo + chữ "OOTD") làm nguyên liệu Omni → lần 1 bị bỏ (42 s), lần 2 cùng ảnh/prompt lại ra (33 s) — chặn **không đều**. Ảnh mẹ bầu AI
   vẽ (có mặt) ra ngay 33 s. Tệ hơn: ảnh sản phẩm là tham chiếu của **mọi ảnh cảnh**, mặt người mẫu shop lọt vào cảnh → video cảnh nào
@@ -2252,6 +2265,32 @@ của người dùng (console.neon.tech, secure.backblaze.com).
   Đo thật 18/11 (clip 14 s của người dùng, Google quá tải: mọi flash 503, lite trả kế hoạch 1 cảnh): **46,5 s** ra kế hoạch 3 cảnh đúng sản phẩm bởi Claude Sonnet
   (trước: 5 phút rồi 502). Khi Gemini khoẻ: lite ~15–20 s, 3.5-flash ~20 s. Test `test_plan_ai.py` (9). Drama (`drama.py`, đang ẩn) và `dub_names` chưa đổi.
 
+- **Flow bỏ video → vẽ lại cảnh giấu mặt** (6/12): `store/quicktool.ts` `HIDE_FACE_REQUEST` (yêu cầu tiếng Việt: giữ sản phẩm / người /
+  nơi / ánh sáng, chụp gương điện thoại che mặt hoặc quay nghiêng / quay lưng, mặt còn thấy thì người thường ít trang điểm, mặc đầy đủ — không
+  dùng "từ cằm xuống") + action **`retryHidingFace(sceneIndex)`** = `generateScene(index, HIDE_FACE_REQUEST)` (qua `/api/prompt/revise`, lưu
+  `lastRequest`) → chờ ảnh mới → `generateVideo`. "⚡ Tạo video tự động": video cảnh nào bị Flow bỏ (`isFlowDropped`, export từ
+  `store/generation.ts`) mà clip có người mẫu và ảnh cảnh chưa từng giấu mặt (`lastRequest !== HIDE_FACE_REQUEST`) → tự làm một lần rồi mới báo
+  lỗi. Bước 4: hộp "Flow bỏ lượt này" có nút **"🙈 Vẽ lại cảnh giấu mặt rồi làm lại video"** (`HideFaceButton` trong `StepMedia.tsx`). Kèm:
+  phong cách người mẫu (`constants/character.ts`) bỏ beauty lighting / studio / sultry gaze / glossy plump lips / mi giả — chỉ còn tóc, áo, trang
+  điểm nhẹ; mặc định "Casual" thay "Clean Girl" (Bước 1, Người mẫu, Canvas); `clip_style.LOOK_RULES` thêm luật "Faces"; `prompt_synth._drop_lead_in`
+  bỏ dòng dẫn tiếng Việt AI hay chèn trước prompt khi sửa theo yêu cầu. Đo thật: ảnh B (video bị bỏ 2/2) viết lại theo `HIDE_FACE_REQUEST` → video
+  ra sau 45 s, vẫn đúng váy bodycon hở vai.
+- **Người mẫu trẻ em "Bé gái / Bé trai"** (khuya 6/12, cho quần áo / giày / đồ chơi trẻ em): mọi mẫu clip tự có thêm Bé gái / Bé trai trong ô "Giới tính
+  mẫu", nằm giữa Nữ / Nam và Tay nữ / Tay nam (`templates._offer_children`, `CHILD_OPTIONS`; chạy lúc nạp mẫu, không sửa từng JSON). Chọn bé → nhân vật
+  mặc định `CHILD_EXTRAS` ("about 6-8 years old, an ordinary cheerful child…", thay "early 20s…" của mẫu), vibe casual, mọi prompt ảnh / video gắn
+  `clip_style.child_instruction(gender, country)` (bắt đầu bằng `CHILD_MARKER` "CHILD MODEL:"). **Luật cảnh** `clip_style.CHILD_RULES`: bé 6–8 tuổi mặc
+  món đồ ở mọi cảnh trừ tối đa MỘT cảnh chi tiết (chỉ có món đồ, trải phẳng / móc áo, tay người lớn được cầm); bố mẹ quay ngang tầm mắt bé; KHÔNG BAO
+  GIỜ: tay người lớn chạm bé hay quần áo bé đang mặc, chỉnh / kéo / thay / cởi đồ, cận thân bé, cảnh tắm / hồ bơi / giường / thay đồ, trang điểm, tạo
+  dáng. `script_tailor` (`person_line` cho bé "write 'the girl', she / her"; viết lại kịch bản chỉ gắn lại `CHILD_GUARD` — gắn cả `child_instruction` sau
+  cảnh trải phẳng từng làm Flow vẽ tay đặt lên tay áo bé → bị bỏ), kế hoạch theo link sản phẩm / video mẫu (`reference_video.plan_rules` thêm
+  `CHILD_PLAN_RULE`, schema `character.gender` có girl / boy). **Nhận sản phẩm trẻ em**: `product_gender.for_kids` (trẻ em, thiếu nhi, bé gái / trai,
+  "cho bé", sơ sinh, kids / children / baby, "3-8 tuổi"…; loại "mẹ và bé", "hot girl", "baby tee"…; đồ bầu không tính) → `product_dict.for_kids`;
+  `mismatch` gợi ý chọn bé khi sản phẩm trẻ em mà chọn người lớn, `for_product` dời lựa chọn MẶC ĐỊNH sang bé theo giới sản phẩm; `CHILD_MODELS` (bé
+  gái = nữ, bé trai = nam). `model_mode` nhận girl / boy (chuyển sang chỉ bàn tay thì là tay người lớn). Frontend: `constants/character.ts` (2 giới
+  mới, `isChildModel` — trang Người mẫu, Bước 1, Canvas đọc `CHARACTER_GENDERS` nên đều có bé), `lib/characterPrompt.ts` (chân dung bé: bố mẹ chụp ở
+  nhà, áo thun trơn, không trang điểm, không giống diễn viên nhí),
+  `NewClipDialog` (sản phẩm `for_kids` → ô người mẫu tự chuyển sang bé một lần khi đổi sản phẩm; màn review có Bé gái / Bé trai), `StepSetup` (bé
+  không bị coi là "sai giới"), `api/client.ts` (`for_kids`, kiểu giới tính). Test `test_child_model.py` (6).
 - **Màu sản phẩm lấy từ ẢNH, không từ danh sách màu** (18/11, sau lỗi túi hồng ra màu kem): (1) `script_tailor.tailor_scenes` gửi kèm **ảnh sản phẩm chính**
   (`_product_photo`: `media_ids[0]` → `media.cached_path` / `fetch_and_cache`, chỉ jpg/png/webp) qua `run_llm(attachments=)` + dòng đầu "ATTACHED: the seller's photo…";
   luật mới trong `_BASE`: màu, chất liệu, hoạ tiết + 2–3 chi tiết nổi bật lấy từ ẢNH, gọi món đồ bằng **cùng một cụm chữ ở MỌI image_prompt**, không có ảnh thì không
@@ -2318,6 +2357,11 @@ Chrome chỉ để cài extension và mở tab Flow đúng project. Người dù
   Chrome Web Store từ chối → giữ cách cài tay kèm video.
 
 ## Việc đang dở / chưa kiểm chứng
+- **Người mẫu trẻ em (khuya 6/12)**: chưa chạy trọn một clip trẻ em qua giao diện + Flow (chỉ có các lượt đo trong comment code); chưa xem ô chọn bằng
+  mắt; trợ lý AI (đang ẩn) chưa biết chọn bé.
+- **Flow bỏ video → vẽ lại cảnh giấu mặt (6/12)**: chưa chạy trọn "⚡ Tạo video tự động" một clip thời trang qua giao diện; chưa thử ảnh
+  sản phẩm của shop có mặt người mẫu thật (cảnh có thể chép mặt đó); mỗi cảnh chỉ tự giấu mặt một lần (vẫn bị bỏ thì báo lỗi như cũ);
+  agent thử `D:\dflow-flowtest` + `storage/tmp_faces/` (ảnh thử) xoá được. Phần "config khó" người dùng đang nghĩ thêm.
 - **AI rà chất lượng (1/12, bản 2.3.2)**: chưa thử trong app cài; job làm trước 2.3.2 chưa có `voice_fit` nên chưa có mục "giọng đọc vội / để im" tới lần
   "Xuất lại video" đầu (phần AI đọc bản dịch vẫn chạy); chưa có cho Edit auto CapCut / clip ghép ở Bước 4–5; câu đề xuất chưa được tự đọc thử bằng giọng.
 - **Gộp giao diện 24/11 — đã làm, chưa commit, chưa phát hành** (`docs/ux-review-2026-11-24.md` mục "Đã làm"): mới thử trên agent QC 8534 + Playwright;
@@ -2882,3 +2926,6 @@ Chrome chỉ để cài extension và mở tab Flow đúng project. Người dù
 - **1/12** — **Phát hành 2.3.2 xong**: commit `3e543ec`, run 46656532006 thành công, release v2.3.2 trên dflow-releases (bộ cài + `latest.json` 2.3.2), `dflow.io.vn/tai-app` → 2.3.2. Cả bộ test 1337 pass / 2 skip trước khi phát hành. Build trùng của `main` đã huỷ.
 - **1/12** — Sửa gấp (người dùng gửi ảnh): bấm "▶ Xem" video đã lồng tiếng / "▶" video đã tải ở Cào video kênh thì cả cửa sổ app thành trang video, không thoát được — link `/media/` mở trong cửa sổ chính của app. Thêm khung xem video / ảnh trong app (`components/MediaViewer.tsx`, `styles.css` `.mv-*`, gắn ở `App.tsx`, bắt cả mọi link `/media/` khác), `GrabPage.tsx` + `HistoryPage.tsx` (ảnh / video trong chi tiết lịch sử) dùng nó, vỏ Tauri (`desktop/src-tauri/src/main.rs` `on_new_window`) bỏ qua link `/media/` + `/api/`. `tsc` sạch, build được; Playwright trên agent QC 8534: ▶ mở khung xem, video phát (1280×720), URL không đổi, Esc / ✕ / bấm ra ngoài đều đóng, link `/media/` tự chèn cũng vào khung xem; phần Lịch sử chưa thử được (dữ liệu QC không có lịch sử); phần Rust chỉ build trên CI. Phát hành **2.3.3** (số phiên bản ở 8 file, tag `v2.3.3`). App 2.3.2 trở về trước đang kẹt ở trang video: tắt DFlow (khay → Thoát DFlow) rồi mở lại.
 - **1/12** — **Phát hành 2.3.3 xong**: commit `a3b994a`, run 46662958894 thành công (phần Rust mới build qua), release v2.3.3 trên dflow-releases (bộ cài + `latest.json` 2.3.3), `dflow.io.vn/tai-app` → 2.3.3. Build trùng của `main` đã huỷ.
+- **6/12** — Người dùng: tạo video quảng cáo áo nữ bị Flow "từ chối quài". Lịch sử request trên Neon đã bị dọn (còn 3 dòng); log cho thấy mọi lần bị bỏ cũ (15–16/11) rơi đúng thời gian tab Flow lệch tài khoản. Thử thật 11 video trên project `130873ad` (người dùng đưa, tài khoản hoangduytn173) bằng agent tách riêng (dữ liệu `D:\dflow-flowtest`, không đăng nhập, không cloud): quần áo / lời "sexy" không bị chặn, chỉ mặt người mẫu / idol lộ rõ bị bỏ (xem Bẫy). Làm: tự vẽ lại cảnh giấu mặt khi Flow bỏ video (chạy tự động + nút ở Bước 4), phong cách người mẫu bớt "beauty", mặc định Casual, luật Faces cho AI viết cảnh, bỏ dòng dẫn tiếng Việt khi sửa prompt. `store/quicktool.ts`, `store/generation.ts`, `StepMedia.tsx`, `constants/character.ts`, `StepSetup.tsx`, `ModelsPage.tsx`, `GenerationDialog.tsx`, `clip_style.py`, `prompt_synth.py`, test `test_prompt_synth.py` (+1). `tsc` sạch; thử thật đường giấu mặt qua `/api/prompt/revise` + Flow: ra video. **Chưa chạy trọn "⚡ Tạo video tự động" một clip quần áo thật qua giao diện**, chưa thử ảnh shop có mặt người mẫu thật. Tốn ~110 credit thử (2 video bị bỏ được hoàn). Chưa commit.
+- **6/12 khuya** — **Người mẫu trẻ em "Bé gái / Bé trai"** cho đồ trẻ em (làm 23:00–23:43, sau dòng trên, chưa kịp ghi): mọi mẫu clip có thêm Bé gái / Bé trai, sản phẩm trẻ em tự chuyển ô người mẫu sang bé, luật cảnh không để ai chạm vào bé / quần áo bé, kế hoạch theo link / video mẫu biết chọn bé; luật mặt người mẫu nới theo lượt đo mới (đẹp, lộ mặt được; cấm chữ gợi dục / người nổi tiếng). `templates.py`, `clip_style.py`, `script_tailor.py`, `reference_video.py`, `product_gender.py`, `products.py`, `model_mode.py`, `constants/character.ts`, `lib/characterPrompt.ts`, `NewClipDialog.tsx`, `StepSetup.tsx`, `ModelsPage.tsx`, `api/client.ts`, test `test_child_model.py` (6). Chưa chạy một clip trẻ em qua giao diện.
+- **8/12** — Ghi phần người mẫu trẻ em vào CLAUDE.md (Chỗ cần biết, Bẫy, Việc đang dở). Cả bộ test: 1482 pass / 2 skip / 9 lỗi môi trường Windows đã biết (auth tier, agy, 0600, muse `file://`); `tsc` sạch. Chưa commit (cùng phần giấu mặt 6/12). Thư mục chưa theo dõi `thumbnail/`, `youtube-source-manager/` không rõ nguồn — để nguyên.

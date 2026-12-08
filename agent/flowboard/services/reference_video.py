@@ -56,7 +56,8 @@ def plan_rules(voiceless: bool) -> str:
         voice = clip_style.VOICELESS_RULES.replace("an empty voice", "an empty narration_vi")
     else:
         voice = clip_style.voice_rules(24).replace("VOICE (voice,", "VOICE (narration_vi,")
-    return clip_style.LOOK_RULES + clip_style.MOTION_RULES.replace("(video_prompt;", "(motion_prompt_en;") + voice
+    return (clip_style.LOOK_RULES + clip_style.MOTION_RULES.replace("(video_prompt;", "(motion_prompt_en;")
+            + clip_style.CHILD_PLAN_RULE + voice)
 
 
 def system_prompt(head: str, voiceless: bool) -> str:
@@ -108,7 +109,7 @@ _SCHEMA = {
             "type": "OBJECT",
             "nullable": True,
             "properties": {
-                "gender": {"type": "STRING", "enum": ["female", "male"]},
+                "gender": {"type": "STRING", "enum": ["female", "male", "girl", "boy"]},
                 "country": {"type": "STRING", "enum": ["vn", "kr", "jp", "cn", "th", "us", "fr"]},
                 "vibe": {"type": "STRING", "enum": ["clean", "douyin", "oldmoney", "coldgirl", "kpop", "casual"]},
                 "extras_en": {"type": "STRING"},
@@ -205,7 +206,7 @@ def normalize(data: dict[str, Any], product: Optional[dict], *, voiceless: bool 
     relevant = bool(match.get("relevant", score >= MATCH_THRESHOLD))
     blocked = product is not None and (score < MATCH_THRESHOLD or not relevant)
     character = data.get("character") if isinstance(data.get("character"), dict) else None
-    if character and character.get("gender") not in ("female", "male"):
+    if character and character.get("gender") not in ("female", "male", "girl", "boy"):
         character = None
     out = {
         **data,
@@ -253,7 +254,7 @@ def _character_for(analysis: dict[str, Any], product: Optional[dict], pick: Char
         return None, {"gender": gender, "country": country, "look": str(pick.get("hand_look") or "")}
     if gender == "none":
         return None, None
-    if gender in ("female", "male"):
+    if gender in ("female", "male", "girl", "boy"):
         return {"gender": gender, "country": country,
                 "vibe": str(pick.get("vibe") or (suggested or {}).get("vibe") or "casual"),
                 "extras_en": (suggested or {}).get("extras_en") if gender == (suggested or {}).get("gender") else ""}, None

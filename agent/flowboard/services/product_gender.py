@@ -34,15 +34,40 @@ def guess(*texts: Optional[str]) -> str:
 
 
 
+#: A child model counts as its gender for "is this men's / women's".
+CHILD_MODELS = {"girl": "female", "boy": "male"}
+_KIDS = re.compile(
+    r"trẻ\s*em|tre\s*em|thiếu\s*nhi|nhi\s*đồng|bé\s*(?:gái|trai|yêu|sơ\s*sinh)|(?:cho|của)\s+bé\b|em\s*bé|sơ\s*sinh|"
+    r"\b(?:kids?|children|child|toddlers?|baby|babies|infants?|boys?|girls?)\b|"
+    r"\b(?:\d|1[0-2])\s*(?:-|–|đến)\s*(?:\d|1[0-4])\s*tuổi",   # "3-8 tuổi", never "18-25 tuổi"
+    re.I)
+_NOT_KIDS = re.compile(r"mẹ\s*và\s*bé|hot\s*girl|girl\s*boss|boy\s*friend|baby\s*(?:doll|tee|pink|blue)", re.I)
+#: Maternity things talk about "bé" all the time and are worn by the mother.
+_MATERNITY = re.compile(r"\bbầu\b|maternity|pregnan", re.I)
+
+
+def for_kids(product: Optional[dict]) -> bool:
+    """Whether the product reads as made for children (name, description, notes)."""
+    p = product or {}
+    text = " ".join(str(p.get(k) or "") for k in ("name", "description", "notes"))
+    if _MATERNITY.search(text):
+        return False
+    return bool(_KIDS.search(_NOT_KIDS.sub(" ", text)))
+
+
 def model_gender(char_gender: Optional[str]) -> Optional[str]:
-    """``female`` / ``male`` for a model pick, hands included; None = no person."""
+    """``female`` / ``male`` for a model pick, hands and children included; None = no person."""
     g = (char_gender or "").removeprefix("hands_")
+    g = CHILD_MODELS.get(g, g)
     return g if g in ("female", "male") else None
 
 
 def mismatch(product: Optional[dict], char_gender: Optional[str]) -> Optional[str]:
     """A suggestion — never a refusal (18/11, the seller decides) — when the
     model is not of the gender a men's / women's product is made for."""
+    if char_gender in ("female", "male") and for_kids(product):
+        name = (product or {}).get("name") or "Sản phẩm này"
+        return f"\"{name}\" là đồ trẻ em — nên chọn người mẫu Bé gái / Bé trai (hoặc chỉ quay bàn tay)."
     target = (product or {}).get("gender") or ""
     picked = model_gender(char_gender)
     if target in ("male", "female") and picked and picked != target:
@@ -57,5 +82,9 @@ def for_product(product: Optional[dict], char_gender: Optional[str]) -> Optional
     unchanged. An explicit pick of the seller is never passed through here."""
     if not mismatch(product, char_gender):
         return char_gender
+    if char_gender in ("female", "male") and for_kids(product):
+        # A children's product: the adult default becomes a child of the product's gender (or of the default's).
+        target = (product or {}).get("gender") or ""
+        return {"female": "girl", "male": "boy"}.get(target if target in ("female", "male") else char_gender, "girl")
     target = (product or {})["gender"]
     return f"hands_{target}" if str(char_gender or "").startswith("hands_") else target

@@ -8,7 +8,7 @@ import {
   type SavedCharacter,
 } from "../../api/characters";
 import { VOICES, allowedModelGenders, mediaUrl, patchNode, setBoardModelMode, type ProductGender, type QuicktoolState } from "../../api/client";
-import { CHARACTER_COUNTRIES, CHARACTER_GENDERS, CHARACTER_VIBES } from "../../constants/character";
+import { CHARACTER_COUNTRIES, CHARACTER_GENDERS, CHARACTER_VIBES, isChildModel } from "../../constants/character";
 import type { CountryKey, GenderKey, VibeKey } from "../../constants/character";
 import { buildCharacterPrompt } from "../../lib/characterPrompt";
 import { ProductFaceCheck } from "../ProductFaceCheck";
@@ -34,7 +34,7 @@ function modelMeta(model: FlowNode, product: string | undefined): CharacterMeta 
   const d = model.data;
   const gender = (typeof d.charGender === "string" ? d.charGender : "female") as GenderKey;
   const country = (typeof d.charCountry === "string" ? d.charCountry : "vn") as CountryKey;
-  const vibe = (typeof d.charVibe === "string" ? d.charVibe : "clean") as VibeKey;
+  const vibe = (typeof d.charVibe === "string" ? d.charVibe : "casual") as VibeKey;
   const extras = typeof d.charExtras === "string" ? d.charExtras : "";
   return {
     gender, country, vibe, extras,
@@ -164,7 +164,8 @@ export function StepSetup({ roles, sourceMediaId = null, personRequired = false,
   const genderLocked = productGender === "male" || productGender === "female";
   const forWhom = productGender === "male" ? "nam" : "nữ";
   const modelGender = (model?.data.charGender as string) ?? "female";
-  const modelGenderWrong = !!model && genderLocked && !allowedGenders.includes(modelGender as "female" | "male");
+  const modelGenderWrong = !!model && genderLocked && !isChildModel(modelGender)
+    && !allowedGenders.includes(modelGender as "female" | "male");
   const boardId = useBoardStore((s) => s.boardId);
   const boardName = useBoardStore((s) => s.boardName || undefined);
 
@@ -217,7 +218,7 @@ export function StepSetup({ roles, sourceMediaId = null, personRequired = false,
       status: "done",
       charGender: c.meta.gender ?? model.data.charGender ?? "female",
       charCountry: c.meta.country ?? model.data.charCountry ?? "vn",
-      charVibe: c.meta.vibe ?? model.data.charVibe ?? "clean",
+      charVibe: c.meta.vibe ?? model.data.charVibe ?? "casual",
       charExtras: c.meta.extras ?? "",
       aspectRatio: c.aspectRatio ?? model.data.aspectRatio ?? "9:16",
     };
@@ -284,7 +285,7 @@ export function StepSetup({ roles, sourceMediaId = null, personRequired = false,
     try {
       await setBoardModelMode(boardId, mode === "hands"
         ? { mode, gender, country, hand_look: look }
-        : { mode, gender: (model?.data.charGender as "female" | "male") ?? gender, country, vibe: (model?.data.charVibe as string) ?? "casual" });
+        : { mode, gender: (model?.data.charGender as "female" | "male" | "girl" | "boy") ?? gender, country, vibe: (model?.data.charVibe as string) ?? "casual" });
       await Promise.all([useBoardStore.getState().refreshBoardState(), useBoardStore.getState().refreshBoardList()]);
     } catch (err) {
       setSwitchError(err instanceof Error ? err.message : "không đổi được kiểu mẫu");
@@ -446,7 +447,7 @@ export function StepSetup({ roles, sourceMediaId = null, personRequired = false,
               </label>
               <label className="qt-field">
                 <span>Phong cách</span>
-                <select value={(model.data.charVibe as string) ?? "clean"} onChange={(e) => setNodeData(model, { charVibe: e.target.value })}>
+                <select value={(model.data.charVibe as string) ?? "casual"} onChange={(e) => setNodeData(model, { charVibe: e.target.value })}>
                   {CHARACTER_VIBES.map((v) => <option key={v.key} value={v.key}>{v.label}</option>)}
                 </select>
               </label>
@@ -518,7 +519,8 @@ export function StepSetup({ roles, sourceMediaId = null, personRequired = false,
               <div className="qt-models-picker__grid">
                 {characters.map((c) => {
                   const current = c.mediaId === modelMediaId;
-                  const wrongGender = genderLocked && !!c.meta.gender && !allowedGenders.includes(c.meta.gender as "female" | "male");
+                  const wrongGender = genderLocked && !!c.meta.gender && !isChildModel(c.meta.gender)
+                    && !allowedGenders.includes(c.meta.gender as "female" | "male");
                   return (
                     <div key={c.id} className={`qt-model-card${current ? " qt-model-card--current" : ""}`}>
                       <img className="qt-model-card__photo" src={characterPhotoUrl(c)} alt={c.label} loading="lazy" />

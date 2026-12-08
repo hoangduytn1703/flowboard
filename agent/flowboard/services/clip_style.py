@@ -38,6 +38,10 @@ LOOK_RULES = (
     "the glow of a screen. Slight shadows are fine.\n"
     "- Real texture: fabric weave and creases, natural skin with pores and a little shine, everyday hair, little "
     "or no makeup, normal clothes, surfaces with some wear.\n"
+    "- The person may be good-looking and the face may show (measured 6/12: pretty, glamorous, even lookbook-style "
+    "women all went through Flow, and so did a tight dress with bare shoulders). What Flow drops is a clip that reads "
+    "as sexualised or as a celebrity look-alike: never write sexy, seductive, sultry, showing off curves / body, "
+    "lingerie-style posing, nor celebrity, idol, K-pop, influencer or famous. A buyer wearing the item naturally.\n"
     "- Never use the words editorial, studio, cinematic, commercial, luxury, flawless, perfect, beauty shot, glossy, "
     "pristine, hero shot, magazine, lookbook, and no empty space kept for a logo or text. No on-screen text.\n"
     "- The image is what the phone's camera SEES, never a picture of a phone screen: no camera-app interface, "
@@ -108,6 +112,53 @@ _NATIONALITY = {"vn": "Vietnamese", "kr": "Korean", "jp": "Japanese", "cn": "Chi
                 "th": "Thai", "us": "American", "fr": "French"}
 
 
+#: ``charGender`` values for a child model (children's clothes, toys…) → the gender word.
+CHILD_GENDERS = {"girl": "girl", "boy": "boy"}
+#: Measured on Flow 6/12 (Omni Flash 8 s): a child alone came out 3 of 3, a mother next to her child came out when
+#: nobody touched the child, and the same still was dropped 2 of 2 when the motion had the mother straighten the hem
+#: of the child's top. So: an ordinary dressed child doing a child's thing, and hands off the child and the clothes.
+CHILD_RULES = (
+    "CHILD MODEL RULES: the child is about 6-8 years old and WEARS the item, fully dressed in ordinary everyday "
+    "clothes. REQUIRED: the child is IN the picture wearing the item in every scene except at most ONE — the clip "
+    "is about a happy child wearing it (standing, walking, turning around, playing with a toy or a ball, laughing), "
+    "filmed by a parent at the child's eye level, medium or full-body framing, the face may show. Do NOT turn the "
+    "clip into shots of the garment lying on a bed, even when the seller's photo is such a flat-lay: the photo only "
+    "tells what the item looks like. The ONE optional detail scene (fabric, print, stitching) shows the garment "
+    "ALONE — laid flat or on a hanger, an adult's hands may hold it — with NO child in that picture. Never, in any "
+    "scene: an adult's hand on the child or on the clothes the child is wearing; anyone adjusting, tugging, "
+    "pinching, lifting, changing or taking off the clothes on the child; close-ups of the child's body; bath, pool, "
+    "bed or changing scenes; makeup or model posing. A parent may stand or sit a step away."
+)
+#: What a rewritten (tailored) prompt of a child-model clip ends in: the rewrite itself says who is in the picture
+#: — a garment-only detail scene has no child — so this only guards, it does not put a child into the frame. (The
+#: full :func:`child_instruction` after a flat-lay scene made Flow draw the girl with a hand on her sleeve: dropped.)
+CHILD_GUARD = ("CHILD MODEL: if a child is in this picture, the child is fully dressed and no adult hand — nobody — "
+               "adjusts, tugs or touches the child or the clothes the child is wearing.")
+#: For the plans an LLM writes from a product link / a reference video: when the model is a child.
+CHILD_PLAN_RULE = (
+    "CHILDREN'S PRODUCTS: when the item is made for children (kids' clothes, shoes, school things, a toy a child "
+    "wears or uses) the character is a child — character.gender 'girl' or 'boy', vibe 'casual', extras_en "
+    "'about 6-8 years old, an ordinary cheerful child' — never an adult wearing the item. " + CHILD_RULES + "\n"
+)
+#: Starts the sentence a child model appends to the template prompts, so it can be found and kept.
+CHILD_MARKER = "CHILD MODEL:"
+
+
+def child_instruction(gender: str, country: str | None = None) -> str:
+    """Appended to every scene and clip prompt of a clip whose model is a child. The templates are written around
+    an adult model; this overrides who wears the item and keeps the scene one Flow accepts."""
+    who = _NATIONALITY.get(country or "vn", "")
+    kid = CHILD_GENDERS.get(gender, "girl")
+    return (f" {CHILD_MARKER} the person in this prompt is a {who} {kid} of about 6-8 years, fully dressed, wearing "
+            "the product; wherever the prompt describes an adult model or a mirror selfie, show the child instead, "
+            "filmed by a parent. Nobody adjusts, tugs or touches the child's clothes; no close-ups of the body.").replace("  ", " ")
+
+
+def strip_child(prompt: str) -> str:
+    i = prompt.find(CHILD_MARKER)
+    return prompt if i < 0 else prompt[:i].rstrip()
+
+
 def person_line(gender: str | None, country: str | None = None) -> str:
     """Who is in the shots, for the LLM — so a male model is never written as
     "she" (clip #68 7/11: "she slowly turns her shoulder" on a man)."""
@@ -115,6 +166,11 @@ def person_line(gender: str | None, country: str | None = None) -> str:
     if gender in ("hands_female", "hands_male"):
         kind = "female" if gender == "hands_female" else "male"
         return f"PERSON: only {who + ' ' if who else ''}{kind} hands and forearms appear, never a face."
+    if gender in CHILD_GENDERS:
+        kid = CHILD_GENDERS[gender]
+        pron = "she / her" if kid == "girl" else "he / his / him"
+        return (f"PERSON: the model is a {who + ' ' if who else ''}{kid} of about 6-8 years (a child, never an adult) "
+                f"— write 'the {kid}', {pron}. {CHILD_RULES}")
     if gender == "male":
         return f"PERSON: the model is a {who + ' ' if who else ''}man — write he / his / him."
     if gender == "female":

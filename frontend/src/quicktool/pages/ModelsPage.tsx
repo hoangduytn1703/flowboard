@@ -238,7 +238,7 @@ function ModelEditor({ item, onDone }: { item: SavedCharacter | null; onDone: ()
   const isEdit = item !== null;
   const [gender, setGender] = useState<GenderKey>((item?.meta.gender as GenderKey) ?? "female");
   const [country, setCountry] = useState<CountryKey>((item?.meta.country as CountryKey) ?? "vn");
-  const [vibe, setVibe] = useState<VibeKey>((item?.meta.vibe as VibeKey) ?? CHARACTER_VIBES[0].key);
+  const [vibe, setVibe] = useState<VibeKey>((item?.meta.vibe as VibeKey) ?? "casual");
   const [extras, setExtras] = useState(item?.meta.extras ?? "");
   const [name, setName] = useState(item?.label ?? "");
   const [voice, setVoice] = useState(item ? voiceOf(item) : defaultVoiceFor("female"));

@@ -11,7 +11,16 @@
 export const CHARACTER_GENDERS = [
   { key: "male", label: "Nam", tag: "male" },
   { key: "female", label: "Nữ", tag: "female" },
+  // Child models for children's clothes / toys (6/12). Flow makes clips of an ordinary dressed child; the
+  // scene rules (agent `clip_style.CHILD_RULES`) keep hands off the child and the clothes.
+  { key: "girl", label: "Bé gái", tag: "girl" },
+  { key: "boy", label: "Bé trai", tag: "boy" },
 ] as const;
+
+/** A child model (Bé gái / Bé trai): no makeup looks, no "wrong gender" hints. */
+export function isChildModel(gender: string | null | undefined): boolean {
+  return gender === "girl" || gender === "boy";
+}
 
 export const CHARACTER_COUNTRIES = [
   { key: "vn", label: "Việt Nam", tag: "Vietnamese" },
@@ -51,7 +60,7 @@ export const CHARACTER_VIBES = [
       "Douyin-trend makeup styling, smooth luminous complexion with subtle pearl glow and natural skin texture",
       "shimmery glittery eyeshadow with light-catching pearl highlights, defined aegyo sal under-eye accent, individual cluster false lashes",
       "blurred-edge gradient lip in soft berry or muted red tone with diffused outline, delicate styled hair with face-framing strands, refined feminine outfit",
-      "soft alluring expression with a composed sultry gaze, soft beauty lighting, clean pale studio backdrop, gentle dreamy atmosphere",
+      "soft confident expression with a calm gaze, soft beauty lighting, clean pale studio backdrop, gentle dreamy atmosphere",
     ],
     // Men get their own grooming: the vibe's makeup / earrings put "Clean Girl" lip oil on a male model (7/11).
     male: [

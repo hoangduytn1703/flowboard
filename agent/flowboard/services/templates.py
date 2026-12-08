@@ -50,8 +50,30 @@ def _load_all() -> dict[str, dict]:
         docs.append(doc)
     # ``order`` is the position in the dialog (and which template a category
     # falls back to first); files without one go after those with it.
+    for doc in docs:
+        _offer_children(doc)
     docs.sort(key=lambda d: (int(d.get("order", 10**6)), d["id"]))
     return {d["id"]: d for d in docs}
+
+
+#: Child models every template offers next to Nữ / Nam (children's clothes, toys, school things).
+CHILD_OPTIONS = (("girl", "Bé gái"), ("boy", "Bé trai"))
+#: What a child model looks like when the seller wrote nothing (replaces the template's adult "early 20s…").
+CHILD_EXTRAS = "about 6-8 years old, an ordinary cheerful child, everyday child's haircut, no makeup"
+
+
+def _offer_children(doc: dict) -> None:
+    """Add Bé gái / Bé trai to the template's model picker (after Nữ / Nam, before the hands)."""
+    for field in doc.get("inputs") or []:
+        if field.get("key") != "charGender" or field.get("type") != "select":
+            continue
+        options = [list(o) for o in field.get("options") or []]
+        have = {o[0] for o in options}
+        at = next((i for i, o in enumerate(options) if str(o[0]).startswith("hands_")), len(options))
+        for key, label in reversed(CHILD_OPTIONS):
+            if key not in have:
+                options.insert(at, [key, label])
+        field["options"] = options
 
 
 def list_templates() -> list[dict]:
@@ -136,6 +158,13 @@ def render(template: dict, inputs: dict[str, str] | None) -> dict:
 
     hands = values.get("charGender") in HANDS_GENDERS
     hands_text = _hands_instruction(values) if hands else ""
+    from flowboard.services import clip_style
+
+    child = values.get("charGender") in clip_style.CHILD_GENDERS
+    child_text = clip_style.child_instruction(values["charGender"], values.get("charCountry")) if child else ""
+    if child and not given.get("charExtras"):
+        character["charExtras"] = CHILD_EXTRAS   # the template's "early 20s…" describes an adult
+        character["charVibe"] = "casual"
     nodes = []
     dropped: set[str] = set()
     for n in template.get("nodes", []):
@@ -147,6 +176,8 @@ def render(template: dict, inputs: dict[str, str] | None) -> dict:
             data = {**character, **data}
         elif hands and n.get("type") in ("image", "video") and data.get("prompt"):
             data["prompt"] = str(data["prompt"]).rstrip() + hands_text
+        elif child and n.get("type") in ("image", "video") and data.get("prompt"):
+            data["prompt"] = str(data["prompt"]).rstrip() + child_text
         elif hands and n.get("type") == "note" and data.get("prompt"):
             # The how-to line names a model step that does not exist here.
             data["prompt"] = (_MODEL_STEP.sub("", str(data["prompt"])).rstrip()

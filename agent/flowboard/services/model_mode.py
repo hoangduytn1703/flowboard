@@ -31,8 +31,10 @@ def set_model_mode(board_id: int, *, mode: str, gender: str = "female", country:
     """``mode`` is ``person`` or ``hands``. Returns the stored ``quicktool.hands``."""
     if mode not in ("person", "hands"):
         raise ValueError("mode must be 'person' or 'hands'")
-    if gender not in ("female", "male"):
-        raise ValueError("gender must be 'female' or 'male'")
+    if gender not in ("female", "male", "girl", "boy"):
+        raise ValueError("gender must be 'female', 'male', 'girl' or 'boy'")
+    if mode == "hands":   # the hands holding a child's thing are an adult's
+        gender = {"girl": "female", "boy": "male"}.get(gender, gender)
     with get_session() as s:
         board = s.get(Board, board_id)
         if board is None:

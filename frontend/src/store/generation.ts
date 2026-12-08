@@ -609,6 +609,12 @@ function attachSidecarPoll(rfId: string, requestId: number, type: SidecarType) {
 export const FLOW_DROPPED_VIDEO =
   "Flow nhận rồi bỏ video này (credit được hoàn), không nói lý do.";
 
+/** A video that ended dropped by Flow — this wording, the agent's `FLOW_DROPPED_JOB`, or the old timeout text. */
+export function isFlowDropped(error: unknown): boolean {
+  const e = String(error ?? "");
+  return e.startsWith(FLOW_DROPPED_VIDEO.slice(0, 24)) || /timeout_waiting_video|Timed out|FLOW_DROPPED_JOB/i.test(e);
+}
+
 export const useGenerationStore = create<GenerationState>((set, get) => ({
   active: {},
   sidecar: {},

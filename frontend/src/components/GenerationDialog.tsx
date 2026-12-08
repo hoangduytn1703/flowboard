@@ -205,7 +205,7 @@ export function GenerationDialog() {
   // Character builder state — only used when targetType === "character".
   const [charGender, setCharGender] = useState<GenderKey | null>(null);
   const [charCountry, setCharCountry] = useState<CountryKey | null>(null);
-  const [charVibe, setCharVibe] = useState<VibeKey>("clean");
+  const [charVibe, setCharVibe] = useState<VibeKey>("casual");
   const [charExtras, setCharExtras] = useState("");
 
   // Auto-prompt state — set when the user submits an empty prompt and we
@@ -488,7 +488,7 @@ export function GenerationDialog() {
       const d = (openNodeData ?? {}) as Record<string, unknown>;
       const g = CHARACTER_GENDERS.find((x) => x.key === d.charGender)?.key ?? null;
       const c = CHARACTER_COUNTRIES.find((x) => x.key === d.charCountry)?.key ?? null;
-      const v = CHARACTER_VIBES.find((x) => x.key === d.charVibe)?.key ?? "clean";
+      const v = CHARACTER_VIBES.find((x) => x.key === d.charVibe)?.key ?? "casual";
       setCharGender(g);
       setCharCountry(c);
       setCharVibe(v);

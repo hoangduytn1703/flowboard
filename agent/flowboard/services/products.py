@@ -18,7 +18,11 @@ from flowboard.services.templates import (
 
 
 def product_dict(row: Product) -> dict[str, Any]:
+    from flowboard.services.product_gender import for_kids
+
     return {
+        # Reads as made for children (name / description / notes): the clip dialog then offers a child model.
+        "for_kids": for_kids({"name": row.name, "description": row.description, "notes": row.notes}),
         "id": row.id,
         "name": row.name,
         "description": row.description,

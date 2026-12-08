@@ -1345,6 +1345,22 @@ async def test_revise_prompt_sends_current_prompt_and_request_and_keeps_the_guar
 
 
 @pytest.mark.asyncio
+async def test_revise_prompt_drops_a_vietnamese_lead_in_before_the_prompt(client, monkeypatch):
+    """6/12, a real Gemini answer to the hide-face request: "Giữ nguyên bối cảnh…, chỉ che mặt…:" on its own
+    line, then the English prompt — the lead-in went to Flow as part of the prompt."""
+    ids = _seed_board_with_chain()
+
+    async def stub_run(feature, prompt, *, system_prompt=None, timeout=0):
+        return ("Giữ nguyên bối cảnh, ánh sáng và trang phục, chỉ che mặt bằng điện thoại cầm trước mặt:\n\n"
+                "Candid mirror selfie in a lived-in bedroom, the phone held up in front of her face.")
+
+    monkeypatch.setattr(prompt_synth, "run_llm", stub_run)
+    out = await prompt_synth.revise_prompt(ids["target_id"], "che mặt", current="Mirror selfie in a bedroom.")
+    assert out.startswith("Candid mirror selfie in a lived-in bedroom")
+    assert "Giữ nguyên" not in out
+
+
+@pytest.mark.asyncio
 async def test_revise_prompt_route_rejects_an_empty_request(client):
     ids = _seed_board_with_chain()
     r = client.post("/api/prompt/revise", json={"node_id": ids["target_id"], "request": "  "})

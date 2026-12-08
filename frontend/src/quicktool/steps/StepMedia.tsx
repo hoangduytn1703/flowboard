@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { mediaUrl, patchNode } from "../../api/client";
 import { useBoardStore } from "../../store/board";
 import type { FlowNode } from "../../store/board";
-import { FLOW_DROPPED_VIDEO, useGenerationStore } from "../../store/generation";
+import { FLOW_DROPPED_VIDEO, isFlowDropped, useGenerationStore } from "../../store/generation";
 import { useSetupStore } from "../../store/setup";
 import { useQuicktoolStore } from "../../store/quicktool";
 import { useSettingsStore } from "../../store/settings";
@@ -37,13 +37,34 @@ function statusTone(n: FlowNode | null): string {
 
 /** A video that ended as `timeout` — new wording, or the old one still stored on the node. */
 function flowDropped(error: unknown): boolean {
-  const e = String(error ?? "");
-  return e.startsWith(FLOW_DROPPED_VIDEO.slice(0, 24)) || /timeout_waiting_video|Timed out|FLOW_DROPPED_JOB/i.test(e);
+  return isFlowDropped(error);
 }
 
 /** The agent did not send the video: the Flow tab's Google account is not the pinned project's (account_pool.mismatch). */
 function wrongAccount(error: unknown): boolean {
   return String(error ?? "").startsWith("FLOW_WRONG_ACCOUNT");
+}
+
+/** Flow dropped this scene's clip: redraw the still with the model's face hidden, then make the clip again. */
+function HideFaceButton({ sceneIndex, disabled }: { sceneIndex: number; disabled: boolean }) {
+  const retry = useQuicktoolStore((s) => s.retryHidingFace);
+  const [busy, setBusy] = useState(false);
+  return (
+    <button type="button" className="qt-btn qt-btn--small qt-btn--accent" disabled={disabled || busy}
+            title="Vẽ lại ảnh cảnh này: chụp gương điện thoại che mặt hoặc quay nghiêng — giữ nguyên sản phẩm, rồi tạo lại video"
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const ok = await retry(sceneIndex);
+                if (ok) toast.info(`Cảnh ${sceneIndex}: đã vẽ lại ảnh giấu mặt, đang tạo lại video.`);
+                else toast.error(useQuicktoolStore.getState().error ?? `Cảnh ${sceneIndex}: không làm lại được.`);
+              } finally {
+                setBusy(false);
+              }
+            }}>
+      {busy ? "Đang vẽ lại ảnh giấu mặt…" : "🙈 Vẽ lại cảnh giấu mặt rồi làm lại video"}
+    </button>
+  );
 }
 
 /** One-tap requests for "Tạo lại theo yêu cầu" (Vietnamese; the agent rewrites the English prompt). */
@@ -335,10 +356,11 @@ export function StepMedia({ roles, kind, productName = "", boardName = "", voice
                     <>
                       <p>{modelCheck?.status === "blocked"
                         ? "Đã kiểm tra: Flow chặn gương mặt người mẫu của clip này — đổi người mẫu rồi tạo lại ảnh cảnh."
-                        : "Nguyên nhân hay gặp nhất: gương mặt người mẫu. Ở Bước 1 bấm \"🎬 Kiểm tra với Flow\" để biết chắc, chặn thì đổi người mẫu."}</p>
-                      <button type="button" className="qt-btn qt-btn--small qt-btn--accent"
+                        : "Nguyên nhân hay gặp nhất: gương mặt người mẫu lộ rõ (Flow tưởng là người thật / người nổi tiếng) — quần áo không phải lý do. Cách nhanh: vẽ lại cảnh này giấu mặt."}</p>
+                      <HideFaceButton sceneIndex={scene.index} disabled={running || uploading !== null} />
+                      <button type="button" className="qt-btn qt-btn--small"
                               onClick={() => boardId !== null && navigate(`/clips/${boardId}/setup`)}>
-                        Sang Bước 1 · người mẫu
+                        Sang Bước 1 · đổi người mẫu
                       </button>
                     </>
                   ) : (
@@ -346,6 +368,9 @@ export function StepMedia({ roles, kind, productName = "", boardName = "", voice
                       Mọi cảnh đều bị bỏ thì thường là tab Flow đang đăng nhập tài khoản Google khác chủ dự án —{" "}
                       <button type="button" className="qt-link" onClick={() => openGuide("Kiểm tra tài khoản Flow")}>mở Thiết lập</button> để kiểm tra.
                       Bị bỏ lẻ tẻ: bấm "Tạo" lại, đổi ảnh cảnh này ở bước 3, hoặc ⬆ Dùng video của bạn.</p>
+                  )}
+                  {!mismatch && !wrongAccount(node.data.error) && roles.model && modelCheck?.status === "ok" && (
+                    <HideFaceButton sceneIndex={scene.index} disabled={running || uploading !== null} />
                   )}
                 </div>
               )}

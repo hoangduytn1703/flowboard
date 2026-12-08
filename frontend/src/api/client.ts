@@ -158,7 +158,7 @@ export interface QuicktoolState {
 /** The model picked on the review screen of a link / video clip, or on
  * step 1 of the wizard. `gender` "none" = no person at all. */
 export interface CharacterPick {
-  gender: "female" | "male" | "hands_female" | "hands_male" | "none";
+  gender: "female" | "male" | "girl" | "boy" | "hands_female" | "hands_male" | "none";
   country?: string;
   vibe?: string;
   hand_look?: string;
@@ -167,7 +167,7 @@ export interface CharacterPick {
 /** Switch an existing clip between a model and hands-only. */
 export async function setBoardModelMode(
   boardId: number,
-  body: { mode: "person" | "hands"; gender: "female" | "male"; country?: string; vibe?: string; hand_look?: string },
+  body: { mode: "person" | "hands"; gender: "female" | "male" | "girl" | "boy"; country?: string; vibe?: string; hand_look?: string },
 ): Promise<{ hands: QuicktoolState["hands"] }> {
   const res = await fetch(`/api/boards/${boardId}/model-mode`, {
     method: "POST",
@@ -1477,6 +1477,8 @@ export interface Product {
   /** Who it is for: male / female / unisex / "" (unknown). The clip's model
    * must match a male / female product. */
   gender: ProductGender;
+  /** Reads as made for children (agent `product_gender.for_kids`): the model defaults to Bé gái / Bé trai. */
+  for_kids?: boolean;
   link: string;
   /** tracked affiliate short link (s.shopee.vn/…, vt.tiktok.com/…) → first comment of posts */
   aff_link: string;

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Optional
 
 from sqlmodel import select
@@ -699,6 +700,19 @@ _REVISE_SUFFIX = (
 _REVISE_MAX_CHARS = 1200
 
 
+_VI_MARKS = re.compile(r"[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", re.I)
+
+
+def _drop_lead_in(text: str) -> str:
+    """The prompt without a lead-in line the model put before it — e.g. Gemini repeating the Vietnamese request
+    ("Giữ nguyên bối cảnh…, chỉ che mặt…:", 6/12), which Flow then got as part of the prompt."""
+    head, sep, rest = text.partition("\n")
+    first = head.strip()
+    if sep and rest.strip() and (first.endswith(":") or _VI_MARKS.search(first)):
+        return rest.strip()
+    return text
+
+
 async def revise_prompt(node_id: int, request: str, *, current: Optional[str] = None) -> str:
     """The node's current prompt rewritten to honour the user's change
     request ("áo hồng đậm hơn", "người mẫu cười tươi"…) for a "Tạo lại".
@@ -729,7 +743,7 @@ async def revise_prompt(node_id: int, request: str, *, current: Optional[str] = 
             text = await run_llm("auto_prompt", user_msg, system_prompt=base + _REVISE_SUFFIX, timeout=90.0)
         except LLMError as exc:
             raise PromptSynthError(f"auto-prompt provider failed: {exc}") from exc
-        text = (text or "").strip().strip('"').strip("'")
+        text = _drop_lead_in((text or "").strip()).strip('"').strip("'")
         if not text:
             raise PromptSynthError("empty response from auto-prompt provider")
         if len(text) > _REVISE_MAX_CHARS:

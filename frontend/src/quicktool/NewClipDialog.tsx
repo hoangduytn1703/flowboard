@@ -289,7 +289,7 @@ export function NewClipDialog({
   /** Does this model pick (female / male / hands_*) match the product's "Dành cho"? Only a suggestion (18/11). */
   function genderFits(v: string): boolean {
     const g = v.replace(/^hands_/, "");
-    if (g !== "female" && g !== "male") return true;
+    if (g !== "female" && g !== "male") return true;   // a child model (girl / boy) is never "the wrong gender"
     return allowedModelGenders(product?.gender).includes(g);
   }
   // Review screen: the AI's suggestion of the other gender for a men's / women's product is moved to the product's
@@ -305,6 +305,12 @@ export function NewClipDialog({
   // the seller then picks by hand stays as picked.
   useEffect(() => {
     const cur = inputs.charGender;
+    // A children's product: the adult default becomes a child model (once, when the product changes).
+    if (product?.for_kids && (cur === "female" || cur === "male")) {
+      const kid = product.gender === "male" ? "boy" : product.gender === "female" ? "girl" : cur === "male" ? "boy" : "girl";
+      setInputs((p) => ({ ...p, charGender: kid }));
+      return;
+    }
     if (!cur || genderFits(cur)) return;
     const fit = allowedModelGenders(product?.gender)[0];
     setInputs((p) => ({ ...p, charGender: cur.startsWith("hands_") ? `hands_${fit}` : fit }));
@@ -555,7 +561,7 @@ export function NewClipDialog({
   // Clothes are judged on a body: no hands-only option for them.
   const pickPersonHint = (product?.category ?? shown?.category) === "fashion";
   const characterPick: CharacterPick | null = pickGender === "auto" && !pickCountry ? null : {
-    gender: pickGender === "auto" ? (shown?.character ? shown.character.gender as "female" | "male" : "none") : pickGender,
+    gender: pickGender === "auto" ? (shown?.character ? shown.character.gender as CharacterPick["gender"] : "none") : pickGender,
     country: pickCountry || shown?.character?.country || "vn",
     hand_look: pickHandLook.trim() || undefined,
   };
@@ -592,11 +598,13 @@ export function NewClipDialog({
                             onChange={(e) => setPickGender(e.target.value as typeof pickGender)}>
                       <option value="auto">
                         {shown.character
-                          ? `AI gợi ý: ${shown.character.gender === "male" ? "nam" : "nữ"} · ${shown.character.country.toUpperCase()}`
+                          ? `AI gợi ý: ${({ male: "nam", girl: "bé gái", boy: "bé trai" } as Record<string, string>)[shown.character.gender] ?? "nữ"} · ${shown.character.country.toUpperCase()}`
                           : "AI gợi ý: không có người"}
                       </option>
                       <option value="female">Nữ</option>
                       <option value="male">Nam</option>
+                      <option value="girl">Bé gái</option>
+                      <option value="boy">Bé trai</option>
                       <option value="hands_female">Tay nữ (không lộ mặt)</option>
                       <option value="hands_male">Tay nam (không lộ mặt)</option>
                       <option value="none">Không có người (chỉ sản phẩm)</option>

@@ -60,10 +60,10 @@ _BASE = (
     "image_prompt is ONE still moment (where the motion starts) described as a phone photo: where the phone is, "
     "framing, the person and what they are doing, the place with one or two details, the light, the texture — "
     "at most about 550 characters (the product sentence is added after it); a video_prompt at most about 450.\n"
-    "- Scenes with the model: the product and the hands lead — waist-up or medium framing, three-quarter or side "
-    "angles, the face partly turned away, small in frame, or half hidden by the phone in a mirror selfie. No tight "
-    "face close-ups, and never words like celebrity, idol, K-pop, influencer, famous or flawless (Flow drops clips "
-    "of faces it reads as famous).\n"
+    "- Scenes with the model: the product leads — waist-up, medium or full-body framing that shows the item; the "
+    "model may face the camera and look good. No tight face close-ups, and never words like celebrity, idol, K-pop, "
+    "influencer, famous, flawless, sexy, seductive or sultry (Flow drops clips it reads as a celebrity look-alike "
+    "or as sexualised).\n"
 )
 
 _OUTPUT = (
@@ -163,8 +163,12 @@ def _clip_words(line: str) -> str:
 
 
 def _hands_tail(prompt: str) -> str:
-    i = prompt.find(HANDS_MARKER)
-    return "" if i < 0 else " " + prompt[i:].strip()
+    """The hands-only / child-model sentence the old prompt ended in, to put back after the rewrite."""
+    hands, child = prompt.find(HANDS_MARKER), prompt.find(clip_style.CHILD_MARKER)
+    if hands >= 0:
+        return " " + prompt[hands:].strip()
+    # A child-model clip: the rewrite says who is in each picture, so only the guard goes back.
+    return " " + clip_style.CHILD_GUARD if child >= 0 else ""
 
 
 def _place_note(place: Optional[str], fixed: bool) -> str:
@@ -195,8 +199,8 @@ async def tailor_scenes(scenes: list[dict[str, str]], product: dict, *, variant:
     brief = [{
         "scene": i,
         "title": sc.get("title") or f"Cảnh {i}",
-        "image_prompt": strip_hands(sc.get("image_prompt") or ""),
-        "video_prompt": strip_hands(sc.get("video_prompt") or ""),
+        "image_prompt": clip_style.strip_child(strip_hands(sc.get("image_prompt") or "")),
+        "video_prompt": clip_style.strip_child(strip_hands(sc.get("video_prompt") or "")),
         "voice": sc.get("voice") or "",
     } for i, sc in enumerate(scenes, start=1)]
     variation = ""

@@ -41,7 +41,7 @@ import { requestAutoBrief } from "../api/autoBrief";
 import { buildCharacterPrompt } from "../lib/characterPrompt";
 import { deriveRoles, hasMedia, isBusy, type ClipRoles } from "../quicktool/roles";
 import { useBoardStore, type FlowNode } from "./board";
-import { useGenerationStore } from "./generation";
+import { isFlowDropped, useGenerationStore } from "./generation";
 import { useSettingsStore } from "./settings";
 import type { CountryKey, GenderKey, VibeKey } from "../constants/character";
 import { toast } from "./toast";
@@ -73,6 +73,8 @@ interface QuicktoolStore {
   generateScene(sceneIndex: number, request?: string): Promise<boolean>;
   generateAllScenes(): Promise<void>;
   generateVideo(sceneIndex: number, request?: string): Promise<boolean>;
+  /** Flow dropped the scene's clip: redraw its still with the face hidden (mirror selfie, turned away), then the clip again. */
+  retryHidingFace(sceneIndex: number): Promise<boolean>;
   generateAllVideos(): Promise<void>;
   writeNarrations(): Promise<boolean>;
   /** The board's export node, created when missing. Returns its rfId. */
@@ -186,6 +188,16 @@ function stillRunning(get: () => QuicktoolStore): boolean {
   return a !== "stopped" && a !== "failed" && a !== "idle";
 }
 
+/** The still's prompt rewrite asked for when Flow dropped its clip. Measured 6/12 on one project (Omni Flash 8 s):
+ * the same pink dress, even a tight bodycon mini dress with bare shoulders and "seductive" motion words, came out
+ * when the face was hidden by the phone in a mirror selfie, out of frame, or plain and candid — while a clearly
+ * visible polished model / idol / influencer face was dropped twice out of twice. Flow drops the face it reads as a
+ * real or famous person, not the clothes. Not "from the chin down": that once came out without trousers (22/10). */
+export const HIDE_FACE_REQUEST =
+  "Giữ nguyên sản phẩm, người, nơi chốn, ánh sáng và việc đang làm; chỉ đổi để KHÔNG thấy rõ mặt: chụp gương với "
+  + "điện thoại cầm trước mặt che gần hết mặt, hoặc người quay nghiêng / quay lưng lại camera. Nếu còn thấy một phần "
+  + "mặt thì là người bình thường, ít trang điểm, không tạo dáng kiểu người mẫu, không nhìn vào ống kính. Mặc đầy đủ như cũ.";
+
 /** Fresh faces the auto run may draw when Flow refuses the one it made. */
 const FACE_SWAPS = 2;
 const FACE_REFUSED =
@@ -295,7 +307,7 @@ export const useQuicktoolStore = create<QuicktoolStore>((set, get) => ({
     const prompt = buildCharacterPrompt(
       (d.charGender as GenderKey | undefined) ?? "female",
       (d.charCountry as CountryKey | undefined) ?? "vn",
-      (d.charVibe as VibeKey | undefined) ?? "clean",
+      (d.charVibe as VibeKey | undefined) ?? "casual",
       typeof d.charExtras === "string" ? d.charExtras : "",
     );
     const ok = await useGenerationStore.getState().dispatchGeneration(model.id, {
@@ -383,6 +395,20 @@ export const useQuicktoolStore = create<QuicktoolStore>((set, get) => ({
     });
     if (!ok) set({ error: useGenerationStore.getState().error ?? `Video ${sceneIndex}: không gửi được` });
     return ok;
+  },
+
+  async retryHidingFace(sceneIndex) {
+    const scene = get().roles().scenes.find((s) => s.index === sceneIndex);
+    if (!scene?.video || isBusy(scene.image) || isBusy(scene.video)) return false;
+    const old = scene.image.data.mediaId;
+    if (!(await get().generateScene(sceneIndex, HIDE_FACE_REQUEST))) return false;
+    try {
+      await waitForNode(scene.image.id, (n) => hasMedia(n) && !isBusy(n) && n.data.mediaId !== old);
+    } catch (err) {
+      set({ error: `Cảnh ${sceneIndex}: không vẽ lại được ảnh giấu mặt (${err instanceof Error ? err.message : "lỗi"})` });
+      return false;
+    }
+    return get().generateVideo(sceneIndex);
   },
 
   async generateAllVideos() {
@@ -769,12 +795,26 @@ export const useQuicktoolStore = create<QuicktoolStore>((set, get) => ({
           const s = get().roles().scenes.find((x) => x.index === s0.index);
           if (s?.video && hasMedia(s.image) && !hasMedia(s.video) && !isBusy(s.video)) await get().generateVideo(s.index);
         }
+        const sceneFailed = (index: number, err: unknown) => new Error(
+          `Cảnh ${index}: ${err instanceof Error ? err.message : String(err)}. `
+          + "Ở Bước 4 bấm \"Tạo\" lại, hoặc ⬆ Dùng video của bạn cho cảnh đó.");
         for (const s of get().roles().scenes) {
           if (!s.video) continue;
-          await waitForNode(s.video.id, hasMedia).catch((err: unknown) => {
-            throw new Error(`Cảnh ${s.index}: ${err instanceof Error ? err.message : String(err)}. `
-              + "Ở Bước 4 bấm \"Tạo\" lại, hoặc ⬆ Dùng video của bạn cho cảnh đó.");
-          });
+          try {
+            await waitForNode(s.video.id, hasMedia);
+          } catch (err) {
+            // Flow drops the clip of a face it reads as a real / famous person, not the clothes: the same
+            // scene with the face hidden goes through (see HIDE_FACE_REQUEST). Once per scene.
+            const sc = get().roles().scenes.find((x) => x.index === s.index);
+            const hideable = isFlowDropped(err instanceof Error ? err.message : err) && !!get().roles().model
+              && !!sc && sc.image.data.lastRequest !== HIDE_FACE_REQUEST && stillRunning(get);
+            if (!hideable) throw sceneFailed(s.index, err);
+            set({ autoMessage: `Flow bỏ video cảnh ${s.index} — vẽ lại ảnh cảnh đó giấu mặt người mẫu rồi làm lại video…` });
+            if (!(await get().retryHidingFace(s.index))) throw sceneFailed(s.index, get().error ?? err);
+            if (!stillRunning(get)) return;
+            await waitForNode(s.video.id, hasMedia).catch((e: unknown) => { throw sceneFailed(s.index, e); });
+            set({ autoMessage: "Tạo video từng cảnh…" });
+          }
         }
       }
       if (!stillRunning(get)) return;
