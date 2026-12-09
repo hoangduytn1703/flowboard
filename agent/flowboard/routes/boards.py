@@ -1,3 +1,4 @@
+import logging
 import shutil
 from pathlib import Path
 from typing import Optional
@@ -30,6 +31,8 @@ from flowboard.timestamps import utc_iso
 # Same reason: how request types are classified is shared with the worker
 # rather than restated here. See `list_board_requests`.
 from flowboard.request_types import MEDIA_PRODUCING_TYPES, SIDECAR_REQUEST_TYPES
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/boards", tags=["boards"])
 
@@ -461,9 +464,17 @@ def delete_board(board_id: int):
             raise HTTPException(404, "board not found")
 
         # Children-of-children first.
-        node_ids = [
-            n.id for n in s.exec(select(Node).where(Node.board_id == board_id)).all()
-        ]
+        nodes = s.exec(select(Node).where(Node.board_id == board_id)).all()
+        node_ids = [n.id for n in nodes]
+        # what the clip points at (its project, its video files): removed after the rows, in the background
+        from flowboard.services import clip_cleanup
+
+        assets = s.exec(select(Asset).where(Asset.node_id.in_(node_ids))).all() if node_ids else []
+        try:
+            leftovers = clip_cleanup.collect(board, list(nodes), list(assets))
+        except Exception:  # noqa: BLE001 — never block the delete itself
+            logger.exception("delete_board %s: could not list what it points at", board_id)
+            leftovers = None
         if node_ids:
             s.exec(sql_delete(Asset).where(Asset.node_id.in_(node_ids)))
             s.exec(sql_delete(Request).where(Request.node_id.in_(node_ids)))
@@ -494,4 +505,6 @@ def delete_board(board_id: int):
         s.exec(sql_delete(BoardFlowProject).where(BoardFlowProject.board_id == board_id))
         s.delete(board)
         s.commit()
-        return {"deleted": board_id}
+    if leftovers is not None:
+        clip_cleanup.purge_later(leftovers)
+    return {"deleted": board_id}

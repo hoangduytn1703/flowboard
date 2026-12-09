@@ -262,6 +262,7 @@ def hear(job: dub.Job) -> dict[str, Any]:
         raise EditError("Video đang xuất — đợi xong rồi nghe lời.")
     if not dub.status().get("available"):
         raise EditError("Máy này chưa có gói lồng tiếng (AI nghe lời) — cài ở Cài đặt → 🖥 Máy này.")
+    dub.ensure_source(job)
     if job.src_path is None or not Path(job.src_path).is_file():
         raise EditError("Không thấy file video gốc trên máy.")
     cur = _HEAR.get(job.id)

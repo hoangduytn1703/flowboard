@@ -140,6 +140,23 @@ def image_ok(source: Path | bytes) -> bool:
         return False
 
 
+def local_file(media_id: str) -> Optional[Path]:
+    """The file of this media id when it is on THIS machine — never fetched from the bucket. For lists and pages
+    that only need to know where a file is: a whole cloud download there froze them (9/12: the cut page spun
+    forever after the videos were deleted from the data folder — loading the jobs pulled every source back)."""
+    found = _cache_glob(media_id)
+    if found is not None:
+        return found
+    if not is_valid_media_id(media_id):
+        return None
+    with get_session() as s:
+        row = s.exec(select(Asset).where(Asset.uuid_media_id == media_id)).first()
+        local = row.local_path if row is not None else None
+    if local and Path(local).is_file():
+        return Path(local)
+    return None
+
+
 def cached_path(media_id: str) -> Optional[Path]:
     found = _cache_glob(media_id)
     if found is not None:

@@ -470,8 +470,8 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
                   </button>
                 )}
                 <button type="button" className="qt-btn qt-btn--danger" disabled={deleting} onClick={() => void deletePicked()}
-                        title="Xoá clip khỏi thư viện (video đã xuất không bị xoá khỏi máy)">
-                  {deleting ? "Đang xoá…" : confirmDelete ? `Bấm lần nữa để xoá ${pickedList.length} clip` : `🗑 Xoá ${pickedList.length} clip`}
+                        title="Xoá hẳn clip: video trên máy + bản trên cloud, dự án lồng tiếng / cắt của nó. Video gốc hay ảnh sản phẩm còn clip khác dùng thì giữ lại.">
+                  {deleting ? "Đang xoá…" : confirmDelete ? `Bấm lần nữa để xoá hẳn ${pickedList.length} clip (cả file video)` : `🗑 Xoá ${pickedList.length} clip`}
                 </button>
                 <button type="button" className="qt-btn qt-btn--ghost" disabled={deleting}
                         onClick={() => { setPicked(new Set()); setConfirmDelete(false); }}>Bỏ chọn</button>
@@ -855,7 +855,7 @@ function Wizard({ templates }: { templates: BoardTemplate[] }) {
           <div className="qt-project__actions">
             <button type="button" className="qt-btn qt-btn--ghost" onClick={rename}>Đổi tên</button>
             <button type="button" className={`qt-btn qt-btn--ghost${confirmDelete ? " qt-btn--danger" : ""}`} onClick={() => void removeClip()}>
-              {confirmDelete ? "Bấm lần nữa để xoá" : "Xoá"}
+              {confirmDelete ? "Bấm lần nữa để xoá hẳn (cả file video)" : "Xoá"}
             </button>
           </div>
         </div>
@@ -890,7 +890,7 @@ function Wizard({ templates }: { templates: BoardTemplate[] }) {
         <div className="qt-project__actions">
           <button type="button" className="qt-btn qt-btn--ghost" onClick={rename} disabled={running}>Đổi tên</button>
           <button type="button" className={`qt-btn qt-btn--ghost${confirmDelete ? " qt-btn--danger" : ""}`} onClick={() => void removeClip()} disabled={running}>
-            {confirmDelete ? "Bấm lần nữa để xoá" : "Xoá"}
+            {confirmDelete ? "Bấm lần nữa để xoá hẳn (cả file video)" : "Xoá"}
           </button>
           {running ? (
             <button type="button" className="qt-btn qt-btn--danger" onClick={stopAuto}>■ Dừng tiến trình</button>

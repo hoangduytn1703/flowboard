@@ -323,7 +323,15 @@ def _from_dict(d: dict, work: Path) -> Session:
     return s
 
 
+_LOAD_LOCK = threading.Lock()
+
+
 def load_sessions() -> None:
+    with _LOAD_LOCK:
+        _load_sessions()
+
+
+def _load_sessions() -> None:
     root = _root()
     if not root.is_dir():
         return

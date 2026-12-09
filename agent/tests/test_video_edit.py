@@ -109,7 +109,11 @@ def test_older_imports_without_a_clip_join_the_library(client, media_dir):
     a = _asset(media_dir, "olda")
     job_id = client.post("/api/edit/import", json={"media": [{"media_id": a, "name": "Cũ.mp4"}]}).json()["job_ids"][0]
     job = dub.JOBS[job_id]
-    assert client.delete(f"/api/boards/{job.board_id}").status_code in (200, 204)  # as it was before: no clip
+    with get_session() as db:  # as it was before: no clip (the rows only — DELETE /api/boards now takes the project too)
+        for n in db.exec(dub.select(Node).where(Node.board_id == job.board_id)).all():
+            db.delete(n)
+        db.delete(db.get(Board, job.board_id))
+        db.commit()
     job.board_id = None
     dub.persist(job)
     video_edit._CLIPS_MADE.clear()

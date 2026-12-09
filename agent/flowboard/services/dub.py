@@ -2005,6 +2005,7 @@ def follow_voice(job: Job, placed: list[tuple[float, float]], total_s: float) ->
 def filmstrip(job: Job) -> Path:
     """A strip of thumbnails across the source video (timeline "Video" track),
     made once per job. Key frames only, so it is quick even for 30 minutes."""
+    ensure_source(job)
     if job.work is None or job.src_path is None or not Path(job.src_path).is_file():
         raise DubError("Chưa có video gốc")
     out = job.work / "filmstrip.jpg"
@@ -2032,6 +2033,7 @@ def waveform(job: Job) -> Path:
     voice = job.work / "voice.wav"
     out = job.work / "wave.png"
     if job.mode == "sub":  # subtitles only: the sound the video keeps
+        ensure_source(job)
         if job.src_path is None or not Path(job.src_path).is_file():
             raise DubError("Chưa có video gốc")
         voice, out = Path(job.src_path), job.work / "wave_src.png"
@@ -2588,8 +2590,30 @@ def persist(job: Job) -> None:
         logger.warning("dub: could not persist job %s: %s", job.id, exc)
 
 
+_LOAD_LOCK = threading.Lock()
+
+
+def ensure_source(job: Job) -> Optional[Path]:
+    """The job's source video on this machine, fetched from the account's cloud copy when it is not — called by the
+    work that reads it (export, hearing, filmstrip), never while listing."""
+    if job.src_path is not None and Path(job.src_path).is_file():
+        return Path(job.src_path)
+    if job.source_media_id:
+        p = media_service.cached_path(job.source_media_id)
+        if p and Path(p).is_file():
+            job.src_path = Path(p)
+            return job.src_path
+    return None
+
+
 def load_jobs() -> None:
-    """Pick up jobs saved by an earlier run of the agent (once per job id)."""
+    """Pick up jobs saved by an earlier run of the agent (once per job id). One loader at a time: the pages ask
+    for several lists at once and each used to read (and fetch) the same jobs side by side."""
+    with _LOAD_LOCK:
+        _load_jobs()
+
+
+def _load_jobs() -> None:
     root = _jobs_root()
     if not root.is_dir():
         return
@@ -2637,7 +2661,10 @@ def _job_from_dict(d: dict, work: Path, fallback_time: float) -> Job:
                      "(câu đã đọc lấy lại từ bộ nhớ đệm)" if job.segments else
                      "Agent khởi động lại giữa chừng — làm lại từ link") if job.kind != "cut" else \
             "Agent khởi động lại giữa chừng — bấm \"Xuất lại video\" để xuất lại"
-    src = media_service.cached_path(job.source_media_id or "") if job.source_media_id else None
+    # only where the source is on this machine: listing jobs must never pull videos back from the cloud (a source
+    # deleted from the data folder was downloaded again inside GET /api/cut/sessions — the page spun forever, 9/12);
+    # the work that needs the file (export, hearing, filmstrip) fetches it then — see ensure_source
+    src = media_service.local_file(job.source_media_id) if job.source_media_id else None
     job.src_path = Path(src) if src else None
     if (work / "voice.wav").is_file():
         job.voice_key = voice_key(job)
@@ -2922,6 +2949,7 @@ def render_job(job: Job, *, lines: Optional[list[str]], voice: Optional[str], st
     the edited lines are in (the editor re-translates them, see :func:`subtitle_lines`)."""
     if job.status in ("queued", "running", "rendering"):
         raise DubError("Video này đang chạy")
+    ensure_source(job)
     if job.kind == "cut" and (job.src_path is None or not Path(job.src_path).is_file()):
         raise DubError("Không thấy file video của phần này trên máy — cắt lại ở trang ✂️ Cắt video.")
     if job.kind != "cut" and (not job.segments or job.src_path is None or not Path(job.src_path).is_file()):
