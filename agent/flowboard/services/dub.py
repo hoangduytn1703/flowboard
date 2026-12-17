@@ -3086,7 +3086,7 @@ def read_tag(path: Path) -> Optional[str]:
 def restore_from_board(job_id: str) -> Optional[Job]:
     """Rebuild a job from the snapshot its clip keeps (Neon) when ``job.json`` is gone."""
     with get_session() as s:
-        boards = s.exec(select(Board)).all()
+        boards = s.exec(select(Board).where(Board.data[("quicktool", "dub", "job_id")].as_string() == job_id)).all()  # type: ignore[index]
     for b in boards:
         dub = (((b.data or {}).get("quicktool") or {}).get("dub") or {})
         snap = dub.get("snapshot")
@@ -3141,10 +3141,20 @@ _SNAPSHOT_CHECKED: set[str] = set()
 def backfill_snapshots() -> int:
     """Clips made before snapshots existed get one (once per job per run), so they can be reopened anywhere."""
     done = 0
-    for job in list(JOBS.values()):
-        if job.id in _SNAPSHOT_CHECKED or not job.board_id or not job.segments or job.status != "done":
-            continue
+    todo = [j for j in list(JOBS.values()) if j.id not in _SNAPSHOT_CHECKED and j.board_id and j.segments and j.status == "done"]
+    if not todo:
+        return 0
+    try:  # which clips have one already — asked once for all: opening each clip to look read every saved project
+        saved = Board.data[("quicktool", "dub", "snapshot", "job_id")].as_string()  # type: ignore[index]
+        with get_session() as s:
+            have = {str(x) for x in s.exec(select(saved).where(saved.is_not(None))).all()}
+    except Exception as exc:  # noqa: BLE001 — never break the job list over this
+        logger.warning("dub: snapshot check failed: %s", exc)
+        return 0
+    for job in todo:
         _SNAPSHOT_CHECKED.add(job.id)
+        if job.id in have:
+            continue
         try:
             with get_session() as s:
                 board = s.get(Board, job.board_id)

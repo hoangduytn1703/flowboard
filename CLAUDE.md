@@ -482,16 +482,14 @@ của người dùng (console.neon.tech, secure.backblaze.com).
   mỗi lần, còn agent chỉ đổi khi khởi động lại** — sửa cả hai mà chưa restart thì hai bản lệch nhau (lần xuất lại giữa chừng báo "VieNeu không trả file giọng").
 
 - **Nạp danh sách job lồng tiếng / cắt từng TẢI LẠI video gốc từ cloud ngay trong request** (9/12, người dùng: xoá video đã làm rồi mở lại "Xử lý video" → ✂️ Cắt video quay "Đang mở công cụ cắt video…" mãi): `dub._job_from_dict` (mỗi `load_jobs`, gọi từ `GET /api/cut/sessions`, `/api/dub/jobs`, `/api/running`…) gọi `media.cached_path(source_media_id)` → file đã xoá trên máy thì `file_store.ensure_local` tải nguyên video từ B2 (không giới hạn giờ), lần lượt từng job, nhiều request cùng tải song song. Giờ nạp job chỉ xem file **trên máy** (`media.local_file`), việc cần file (xuất, nghe lời, dải hình) gọi `dub.ensure_source`; `load_jobs` / `video_cut.load_sessions` có khoá. **Trang danh sách: không bao giờ gọi `cached_path` trong vòng lặp.**
-- **Neon khoá database vì hết 5 GB LƯU LƯỢNG tải ra / tháng → mọi tài khoản chết cùng lúc, app quay mãi ở "Đang khởi động…"** (17/12, app cài 2.3.5 của bạn người dùng; không
-  phải lỗi của bản 2.3.5). Nối thử Neon: `ERROR: Your account or project has exceeded the quota` (cả host pooler lẫn host thẳng), `POST dflow.io.vn/api/app/login` trả 500. Console Neon (từ 1/12):
-  **Network transfer 5,56 / 5 GB**, compute 43,5 / 100 CU-giờ, storage 54 MB / 1 GB, mở lại sau 15 ngày (~1/1/2027). Dữ liệu không mất; xoá dữ liệu / cài lại app không giúp gì.
-  - **Nghi phạm chính (đọc code, CHƯA ĐO vì database đang khoá)**: trang **Hôm nay** (trang mở đầu) cứ 60 s (10 s khi có việc chạy) gọi lại `GET /api/boards?summary=true` = `select(Board)` + `Node.data` của
-    MỌI clip, gồm cả `quicktool.dub.snapshot` (từng câu lồng tiếng), + `listPosts` + lịch sử; `SchedulePage` cũng 60 s. 5,56 GB ÷ số phút Neon chạy ≈ 0,5 MB / phút. Không chỗ nào dừng khi
-    cửa sổ ẩn / thu xuống khay. Chỗ khác đọc cả bảng `Board`: `channels._counts`, `dub_links._dubbed_boards` (hộp Thư viện link poll 4 s), `dub.identify`, `capcut_auto.sources`.
-  - **Neon không bao giờ ngủ** khi có một app mở (tự ngủ sau 5 phút không ai hỏi): `BackgroundTasks` hỏi `/api/running` mỗi 15 s (4 nguồn đọc DB), `scheduler` / `autopilot` `TICK_S` 60 s khi gói có tính năng đó.
-  - **Vì sao không báo lỗi** (dựng lại bằng Postgres giả + giao diện thật): engine tài khoản không có `connect_timeout` (`db/session.make_engine`) → kết nối treo thì `/api/boards` treo → đúng màn "Đang khởi động…";
-    Neon từ chối ngay thì `accounts.activate` ném lỗi → mọi API 500 → app vào được nhưng kẹt "Đang tải bảng hôm nay…". Chưa biết vì sao máy bạn họ bị treo thay vì bị từ chối ngay (cần `DFlowData\logs\agent.log`).
-  - Đoán nguyên nhân hết hạn mức: **xem Usage trên console trước** — lần này đoán nhầm là hết giờ chạy. Câu lỗi của Neon giống nhau cho cả hai loại.
+- **Neon khoá database vì hết 5 GB LƯU LƯỢNG tải ra / tháng → mọi tài khoản chết cùng lúc, app quay mãi ở "Đang khởi động…"** (17/12; `ERROR: Your account or project has exceeded the
+  quota`, login web trả 500; dữ liệu không mất, xoá dữ liệu / cài lại app không giúp gì). **Nguyên nhân đã đo trên Neon thật**: một tài khoản 1.375 clip để trang Hôm nay mở → cứ 60 s app đọc lại
+  **13,5 MB** (`quicktool.dub.snapshot` 8,9 MB + `layout` 1,3 MB, lời thoại của node 2,1 MB) — chừng 6 giờ mở app là hết hạn mức tháng; các vòng nền hỏi mỗi phút nên Neon cũng không bao giờ
+  ngủ. Sửa ở 2.3.6 (xem Chỗ cần biết → "App để yên không đọc cloud"): lần đầu 1,3 MB, làm mới ~0,1 MB, không có gì đổi thì 0. **Bản ≤ 2.3.5 vẫn tốn như cũ** tới khi cập nhật.
+  - **Trang danh sách / vòng lặp mới: không `select(Board)` hay đọc `Node.data` cả bảng** — dùng `board_rows.rows()` hoặc đường JSON (`Board.data[("quicktool", "channel_id")].as_integer()`);
+    đồng hồ trên trang thì bọc `asPoll(...)`; vòng nền thì `read_cache.cached`.
+  - Đoán nguyên nhân hết hạn mức: **xem Usage trên console trước** (giờ chạy / lưu lượng / dung lượng) — câu lỗi của Neon giống nhau cho cả ba.
+  - Agent thử trên máy: cổng WS extension là `FLOWBOARD_EXT_WS_PORT` (không phải `FLOWBOARD_WS_PORT`) — đặt nhầm là extension Chrome của người dùng nối vào agent thử.
 ## Chỗ cần biết trong code
 - Backend `agent/flowboard/`: `routes/products.py` (CRUD, `from-link`, `open-tabs` + `import-tabs`, `bulk-delete`), `services/product_link.py` (đọc trang sản phẩm bằng httpx + Gemini; chặn IP nội bộ), `services/tiktok_import.py`, `services/reference_video.py` (clip từ video mẫu / link: `/api/reference-video/analyze`, `analyze-link`, `build`), `services/video_export.py`, `services/flow_sdk.py`, `templates/*.json` (8 kiểu clip), `services/llm/gemini_api.py` (gọi Gemini bằng API key: xoay vòng nhiều key khi 429, key lỗi 400/401/403 nghỉ 6 h, 503 thử lại + lùi model `3.8-flash → 3.7 → 3.6 → 3.5 → 3.1-flash-lite`; `speak()` cho giọng Gemini TTS).
 - Frontend `frontend/src/quicktool/`: `QuicktoolApp.tsx` (route + wizard 5 bước), `NewClipDialog.tsx` (chọn sản phẩm, kiểu clip, "Số clip" N clip/1 sản phẩm), `quicktool.css`. `components/ProductsPanel.tsx` (trang `/products`, chọn nhiều + xoá). Cỡ chữ: thang riêng (chữ nội dung 16px); Canvas cố ý giữ chữ nhỏ.
@@ -1815,6 +1813,18 @@ của người dùng (console.neon.tech, secure.backblaze.com).
     chuyển lên cloud khi `via_api`. Test `test_cloud_api.py` (10, web giả MockTransport) + `test_app_mode` sửa kỳ vọng.
   - **Vẫn còn**: máy trực tiếp (máy nhà, có dòng Neon) vẫn là owner — giữ dòng đó cho riêng mình; role đọc được tên các schema khác (catalog — lộ tên đăng nhập); một
     tài khoản có thể ghi đầy dung lượng Neon free (0,5 GB) của chính nó; agent bản cài vẫn là mã máy dịch từ Python (Nuitka) — giấy phép ký số lo phần gói.
+- **App để yên không đọc cloud + báo lỗi khi database chết** (17/12, bản 2.3.6, sau vụ hết lưu lượng Neon):
+  - **`db/read_cache.py`**: mỗi engine có `Tracker` — câu SQL ghi (INSERT / UPDATE / DELETE…) đánh dấu kết nối, kết nối trả về pool (sau commit) thì `version` tăng. `cached(key, fn, max_age)` giữ câu
+    trả lời tới khi **máy này ghi bất cứ gì** hoặc quá `IDLE_AGE_S` 30 phút; `polled(key, fn)` = chỉ nhớ khi request là của đồng hồ trang. Giá trị trả về dùng chung — đừng sửa nó.
+  - **`services/board_rows.py`**: `rows()` → mọi clip (không có `snapshot` / `layout` của `quicktool.dub`) + node dạng `(type, status, mediaId)`; trên Postgres chỉ tải dòng có `xmin` đổi so với lần trước.
+    `GET /api/boards` (cả `summary`) vì thế **không có** hai khoá đó — cần thì `GET /api/boards/{id}`. Trang lưu lại `quicktool` thì `PATCH` gắn lại chúng (`keep_heavy`, cùng `job_id`).
+  - **Frontend `asPoll(fn)`** (`api/client.ts`): request bắt đầu trong `fn` mang header `X-DFlow-Poll: 1` → middleware `main._repeat_polls` trả lại nguyên câu trước của các đường dẫn `POLLED`
+    (khoá gồm ngày + `scheduler.due_mark()` = số lịch đã tới giờ). Người dùng tự mở trang / bấm thì luôn đọc thật. Đã dùng ở Hôm nay, Lịch đăng, Lịch sử, Clip của tôi, nút việc đang chạy, thiết lập, banner tài khoản.
+  - Vòng nền: `scheduler._calendar()` / `autopilot._quiet()` giữ lịch trong RAM, chỉ đọc DB khi tới giờ; `fb_sync` giữ giờ chạy kế trong RAM; `/api/running` nhớ 4 nguồn đọc DB; hỏi website 10 phút
+    (30 phút khi không ai dùng); key AI / token Page đọc lại sau 30 phút. **Hệ quả: thay đổi làm ở MÁY KHÁC hiện chậm tới 30 phút** (mở lại trang thì thấy ngay; key mới thì mở lại app).
+  - **Database không trả lời**: `connect_timeout` 8 s + keepalive (`make_engine`), `accounts.DataDown` / `is_data_down`, API trả 503 `{code: "data_down"}`, `store/board.dataDown` → màn **"Chưa mở được dữ
+    liệu"** (`AppLoading.tsx`, nói rõ hết hạn mức tháng hay mất mạng, tự thử lại 20 s).
+  - Đo: app để yên 4 phút ở Hôm nay → 0 truy vấn sau phút đầu. Test `test_cloud_traffic.py` (6).
 - **Đăng xuất Flow phải bấm 2 lần** (21/10, `SettingsPanel.tsx`): lần đầu nút đổi thành "Bấm lần nữa để đăng xuất…" + "Huỷ",
   tự quay lại sau 5 s / khi đóng hộp; xong có toast (`AccountPanel.handleLogout`). Nút chỉ có ở hộp Cài đặt mở từ ⚙ cạnh tài khoản.
 
@@ -2368,16 +2378,10 @@ Chrome chỉ để cài extension và mở tab Flow đúng project. Người dù
   Chrome Web Store từ chối → giữ cách cài tay kèm video.
 
 ## Việc đang dở / chưa kiểm chứng
-- **VIỆC KẾ TIẾP — bản 2.3.6: bớt lưu lượng Neon + báo lỗi rõ (17/12, người dùng hẹn tối về bàn tiếp rồi mới làm; CHƯA sửa dòng code nào)**. Xem Bẫy "Neon khoá database…". Đề xuất:
-  1. `GET /api/boards?summary=true` chỉ lấy phần cần vẽ thẻ (đọc theo đường JSON như `channel_grab._clip_rows`, bỏ `dub.snapshot` / layout / câu), nhớ kết quả ngắn hạn; các chỗ khác đọc cả bảng `Board` sửa cùng kiểu.
-  2. Ngừng poll khi cửa sổ ẩn / thu khay (Hôm nay, Lịch đăng, `/api/running`); `scheduler` / `autopilot` nhớ giờ của khung kế tiếp thay vì hỏi DB mỗi phút, để Neon được ngủ (vẫn phải đăng đúng giờ).
-  3. `connect_timeout` cho engine tài khoản; DB không nối được → trả lỗi riêng + màn "Máy chủ dữ liệu đang tạm ngưng" có nút thử lại; bỏ chữ `make agent` trong `AppLoading.tsx` (khách không hiểu).
-  4. Đo số byte mỗi lượt gọi trước / sau khi sửa (cần Neon mở lại, hoặc Postgres cục bộ có dữ liệu giống thật).
-  - **Mở lại Neon — chờ người dùng quyết**: nâng **Launch** (trả theo mức dùng: $0.106 / CU-giờ, $0.35 / GB-tháng, có sẵn 500 GB lưu lượng; ước ~8–9 USD / tháng với mức dùng hiện tại, ~19 USD nếu chạy suốt ở 0,25 CU) hoặc chờ ~1/1/2027.
-    Nâng thì vào Computes đặt **min = max = 0,25 CU** (đủ: 24 giờ trước khi khoá chỉ chạy ở 0,25, RAM ~0,7 / 1 GB), **giữ bật Scale to zero**. Bản 2.3.6 tới mọi máy + lưu lượng giảm hẳn thì hạ về Free được. Mở lại xong: kiểm đăng nhập web + app,
-    và lịch tự đăng trễ > 2 giờ đã thành "lỗi" phải đặt giờ lại.
-  - **Chuyển sang Turso: đã xem, không khuyên** (người dùng đang dùng Turso nhiều nên có hỏi): dữ liệu đang kẹt trong Neon nên không cứu được lúc này; `sqlalchemy-libsql` 0.2.0 tự ghi thử nghiệm, chỉ Linux / macOS (app chạy Windows); app + `dflow-web` gắn chặt
-    Postgres (role riêng từng tài khoản, schema `acct_*`); Turso Free tính theo dòng đọc (500 triệu / tháng, 100 database, 5 GB) nên lỗi đọc lặp vẫn phải sửa. Hợp về sau nếu muốn mỗi tài khoản một database.
+- **Neon sau 2.3.6 (17/12)**: người dùng đã lên gói Launch (trả theo mức dùng). Còn lại cho họ: Computes → **min = max = 0,25 CU**, giữ Scale to zero (lúc kiểm 17/12 max vẫn ~2 CU); mọi máy cập nhật
+  2.3.6; theo dõi Usage vài ngày, lưu lượng thấp hẳn thì hạ về Free được. Lịch tự đăng trễ > 2 giờ trong lúc sập đã thành "lỗi" → đặt giờ lại. Chưa làm: máy nối thẳng Neon (có dòng
+  `FLOWBOARD_CENTRAL_DB_URL`) vẫn hỏi kho trung tâm (phiên 5 phút, bảng gói 30 s) khi app mở; `capcut_auto.sources` (đang ẩn) còn đọc cả bảng `Board`; chưa chạy 2.3.6 nhiều giờ trên app cài thật.
+  Turso: đã xem, không khuyên (app + `dflow-web` gắn chặt Postgres: role + schema từng tài khoản; `sqlalchemy-libsql` không có bản Windows).
 - **Người mẫu trẻ em (khuya 6/12)**: chưa chạy trọn một clip trẻ em qua giao diện + Flow (chỉ có các lượt đo trong comment code); chưa xem ô chọn bằng
   mắt; trợ lý AI (đang ẩn) chưa biết chọn bé.
 - **Flow bỏ video → vẽ lại cảnh giấu mặt (6/12)**: chưa chạy trọn "⚡ Tạo video tự động" một clip thời trang qua giao diện; chưa thử ảnh
@@ -2954,3 +2958,4 @@ Chrome chỉ để cài extension và mở tab Flow đúng project. Người dù
 - **9/12** — Phát hành **2.3.5** (sửa trang Cắt video đứng mãi khi video đã bị xoá + xoá clip là xoá hết những gì liên quan — dòng trên). Cả bộ test 1492 pass / 2 skip / 1 lỗi có sẵn (`test_chat_agent` veo). Số phiên bản ở 8 file, tag `v2.3.5`.
 - **9/12** — **Phát hành 2.3.5 xong**: commit `8e38d91`, run 48229596835 thành công, release v2.3.5 trên dflow-releases (bộ cài + `latest.json` 2.3.5), `dflow.io.vn/tai-app` → 2.3.5. Build trùng của `main` đã huỷ.
 - **17/12** — Người dùng báo app cài của bạn họ mở lên quay mãi "Đang khởi động…". Tìm ra: Neon khoá vì hết 5 GB lưu lượng tháng 12 (mọi tài khoản + web đều dính), dựng lại 2 kiểu lỗi bằng Postgres giả + agent tách riêng, tìm chỗ app đọc lặp, xem giá Neon Launch và Turso (xem Bẫy + Việc đang dở "VIỆC KẾ TIẾP — bản 2.3.6"). **Chưa sửa code, Neon chưa mở lại**; tối bàn tiếp. Chỉ ghi CLAUDE.md.
+- **17/12** — **Sửa app ngốn lưu lượng Neon + báo lỗi rõ khi database chết** (người dùng đã thêm thẻ Neon, bảo sửa rồi phát hành): danh sách clip đọc nhẹ + chỉ tải dòng đổi (`services/board_rows.py` mới), app để yên không hỏi cloud (`db/read_cache.py` mới, `asPoll` phía giao diện, các vòng nền), kết nối có hạn giờ, màn "Chưa mở được dữ liệu" tự thử lại. `main.py`, `accounts.py`, `cloud_api.py`, `db/session.py`, `routes/boards|channels|running|account.py`, `services/scheduler|autopilot|fb_sync|dub|dub_links|channel_grab|account_pool|flow_project|setup_status.py`, `llm/secrets.py`, `App.tsx`, `AppLoading.tsx`, `api/client.ts`, `store/board.ts`, các trang. Đo trên Neon thật (chỉ đọc): 13.510 KB / 9,2 s → 1.344 KB / 0,7 s lần đầu, ~99 KB khi làm mới, nội dung giống hệt; Playwright với Postgres giả (hết hạn mức / treo) ra đúng màn báo. Phát hành **2.3.6** (số phiên bản ở 8 file, tag `v2.3.6`).

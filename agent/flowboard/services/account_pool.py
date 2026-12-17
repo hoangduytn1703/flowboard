@@ -24,7 +24,7 @@ import re
 import time
 from typing import Any, Optional
 
-from flowboard.db import get_session
+from flowboard.db import get_session, read_cache
 from flowboard.db.models import AppSetting
 from flowboard.services.flow_client import flow_client
 from flowboard.services.flow_sdk import OMNI_FLASH_CREDIT_COST
@@ -76,12 +76,16 @@ def job_cost(params: dict) -> int:
 
 
 def _load() -> dict:
-    with get_session() as s:
-        row = s.get(AppSetting, POOL_KEY)
-    if row is None or not row.value:
+    def read() -> str:
+        with get_session() as s:
+            row = s.get(AppSetting, POOL_KEY)
+            return (row.value or "") if row is not None else ""
+
+    raw = read_cache.polled("pool:accounts", read)  # the sidebar and the account banner ask every 20–30 s
+    if not raw:
         return {"auto": True, "accounts": []}
     try:
-        data = json.loads(row.value)
+        data = json.loads(raw)
     except ValueError:
         return {"auto": True, "accounts": []}
     data.setdefault("auto", True)
@@ -114,9 +118,12 @@ def _remembered_projects() -> dict[str, str]:
     """email → the Flow project pinned while that account was the one on the Flow tab."""
     from sqlmodel import select
 
-    with get_session() as s:
-        rows = s.exec(select(AppSetting).where(AppSetting.key.startswith(PROJECT_FOR))).all()
-    return {r.key[len(PROJECT_FOR):].lower(): r.value for r in rows if r.value}
+    def read() -> dict[str, str]:
+        with get_session() as s:
+            rows = s.exec(select(AppSetting).where(AppSetting.key.startswith(PROJECT_FOR))).all()
+            return {r.key[len(PROJECT_FOR):].lower(): r.value for r in rows if r.value}
+
+    return dict(read_cache.polled("pool:projects", read))
 
 
 def wrong_account_message(m: dict) -> str:

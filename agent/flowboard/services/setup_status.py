@@ -82,16 +82,20 @@ def _counts() -> dict[str, int]:
     from sqlalchemy import func
     from sqlmodel import select
 
-    from flowboard.db import get_session, has_engine
+    from flowboard.db import get_session, has_engine, read_cache
     from flowboard.db.models import Board, Channel, Product
 
     out = {"products": 0, "clips": 0, "channels": 0}
     if not has_engine():
         return out
-    try:
+
+    def read() -> dict:
         with get_session() as s:
-            for key, model in (("products", Product), ("clips", Board), ("channels", Channel)):
-                out[key] = int(s.exec(select(func.count()).select_from(model)).one())
+            return {key: int(s.exec(select(func.count()).select_from(model)).one())
+                    for key, model in (("products", Product), ("clips", Board), ("channels", Channel))}
+
+    try:
+        out = dict(read_cache.cached("setup:counts", read))
     except Exception:  # noqa: BLE001
         logger.debug("setup: counts failed", exc_info=True)
     return out

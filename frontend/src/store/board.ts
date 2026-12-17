@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { Edge, Node } from "@xyflow/react";
 import {
+  DataDownError,
   listBoards,
   createBoard,
   createBoardFromTemplate,
@@ -250,6 +251,8 @@ interface BoardState {
   boards: Board[];
   /** True once the board list has been read at least once (even if empty). */
   boardsLoaded: boolean;
+  /** The first load failed because the cloud database does not answer. */
+  dataDown: boolean;
   /** Re-read the board list (a clip made on the agent side — content pack, swipe, dub — is not in it yet). */
   refreshBoards(): Promise<Board[]>;
   nodes: FlowNode[];
@@ -329,6 +332,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   boardName: "",
   boards: [],
   boardsLoaded: false,
+  dataDown: false,
   nodes: [],
   edges: [],
   loading: false,
@@ -341,7 +345,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   },
 
   async loadInitialBoard() {
-    set({ loading: true, error: null });
+    set({ loading: true, error: null, dataDown: false });
     try {
       let boards = await listBoards();
       set({ boards, boardsLoaded: true });
@@ -442,7 +446,11 @@ export const useBoardStore = create<BoardState>((set, get) => ({
       });
       void resumeActiveGenerations(detail.board.id);
     } catch (err) {
-      set({ loading: false, error: err instanceof Error ? err.message : String(err) });
+      set({
+        loading: false,
+        error: err instanceof Error ? err.message : String(err),
+        dataDown: err instanceof DataDownError,
+      });
     }
   },
 

@@ -1,8 +1,25 @@
+/** The cloud database does not answer (the agent's 503 `data_down`): start-up shows a screen for it, not a spinner. */
+export class DataDownError extends Error {}
+
+let polling = false;
+
+/** Run a page's timer refresh: every request `fn` starts at once (before its first await) is marked as a poll, and the
+ * agent repeats its last answer while nothing was written — a page left open must not keep reading the cloud database. */
+export function asPoll<T>(fn: () => T): T {
+  polling = true;
+  try {
+    return fn();
+  } finally {
+    polling = false;
+  }
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...(polling ? { "X-DFlow-Poll": "1" } : {}),
       ...(init?.headers ?? {}),
     },
   });
@@ -11,7 +28,9 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     // the auth gate listens for this and shows the login page.
     if (res.status === 401) window.dispatchEvent(new Event("flowboard:unauthorized"));
     // the agent's own words (`detail`), made readable — not "502 Bad Gateway"
-    throw new Error(await extractErrorMessage(res));
+    const message = await extractErrorMessage(res.clone());
+    const code = res.status === 503 ? ((await res.json().catch(() => null)) as { code?: string } | null)?.code : undefined;
+    throw code === "data_down" ? new DataDownError(message) : new Error(message);
   }
   return res.json() as Promise<T>;
 }

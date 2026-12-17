@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
+  asPoll,
   getTemplates,
   clipReady,
   clipThumbUrl,
@@ -290,7 +291,7 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
   // While the queue runs, the cards keep up with the clip being worked on.
   useEffect(() => {
     if (!queue.running) return;
-    const t = setInterval(() => listBoardSummaries().then(setSummaries).catch(() => {}), 8000);
+    const t = setInterval(() => asPoll(listBoardSummaries).then(setSummaries).catch(() => {}), 8000);
     return () => clearInterval(t);
   }, [queue.running]);
 

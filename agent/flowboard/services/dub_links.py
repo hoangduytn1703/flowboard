@@ -270,15 +270,13 @@ def _job_state(status: str) -> str:
 def _dubbed_boards() -> list[dict[str, Any]]:
     """Dubbed clips whose job left the list (deleted / another machine): ``[{job_id, board_id, url, name}]``."""
     out = []
-    with get_session() as s:
-        for b in s.exec(select(Board)).all():
-            qt = (b.data or {}).get("quicktool") or {}
-            if qt.get("template_id") != "dub":
-                continue
-            d = qt.get("dub") or {}
-            snap = d.get("snapshot") or {}
-            if snap.get("url"):
-                out.append({"job_id": d.get("job_id"), "board_id": b.id, "url": snap["url"], "name": b.name})
+    with get_session() as s:  # JSON paths: the saved projects themselves stay in the database
+        tid = Board.data[("quicktool", "template_id")].as_string()  # type: ignore[index]
+        url = Board.data[("quicktool", "dub", "snapshot", "url")].as_string()  # type: ignore[index]
+        job = Board.data[("quicktool", "dub", "job_id")].as_string()  # type: ignore[index]
+        for bid, name, job_id, link in s.exec(select(Board.id, Board.name, job, url).where(tid == "dub")).all():
+            if link:
+                out.append({"job_id": job_id, "board_id": bid, "url": link, "name": name})
     return out
 
 

@@ -562,14 +562,15 @@ def create_session(user: dict, host: Optional[str] = None, remember: bool = True
     return token
 
 
-def resolve_session(token: Optional[str]) -> Optional[dict]:
+def resolve_session(token: Optional[str], idle: bool = False) -> Optional[dict]:
+    """The account behind a login cookie. ``idle``: a page's timer asks, not the person (cloud_api.maybe_refresh)."""
     if not token:
         return None
     hit = _session_cache.get(token)
     if hit and time.time() - hit[1] < 300:
         if expired(hit[0]):
             return None
-        _check_with_site(hit[0])
+        _check_with_site(hit[0], idle)
         return hit[0]
     with central_engine().connect() as c:
         row = c.execute(select(sessions).where(sessions.c.token == _token_key(token))).first()
@@ -587,15 +588,15 @@ def resolve_session(token: Optional[str]) -> Optional[dict]:
     with central_engine().begin() as c:
         c.execute(sessions.update().where(sessions.c.token == _token_key(token)).values(last_seen=_now()))
     _session_cache[token] = (user, time.time())
-    _check_with_site(user)
+    _check_with_site(user, idle)
     return user
 
 
-def _check_with_site(user: dict) -> None:
+def _check_with_site(user: dict, idle: bool = False) -> None:
     """Phase C: every few minutes the website is asked again (lock, password change, plan change → seen here)."""
     from flowboard import cloud_api
 
-    cloud_api.maybe_refresh(user)
+    cloud_api.maybe_refresh(user, idle=idle)
 
 
 def delete_session(token: Optional[str]) -> None:
@@ -666,15 +667,48 @@ def _wait_worker_idle() -> None:
         time.sleep(0.5)
 
 
+class DataDown(AuthError):
+    """The account's cloud database does not answer (its monthly quota used up, no network…)."""
+
+
+#: after a failed opening, requests for the same account get the same answer for this long instead of each waiting
+DOWN_FOR_S = 5.0
+_down: dict[str, Any] = {"id": None, "until": 0.0, "text": ""}
+
+
+def data_down_text(exc: BaseException) -> str:
+    if "quota" in str(exc).lower():
+        return ("Máy chủ dữ liệu DFlow đang tạm ngưng vì hết hạn mức tháng. Dữ liệu của bạn không mất — báo người quản lý DFlow "
+                "để mở lại.")
+    return "Không kết nối được máy chủ dữ liệu DFlow. Dữ liệu của bạn không mất — kiểm tra mạng rồi thử lại."
+
+
+def is_data_down(exc: BaseException) -> bool:
+    """A database error that means "cannot reach it" (Postgres only — a local SQLite file has no server)."""
+    from sqlalchemy.exc import InterfaceError, OperationalError
+
+    from flowboard.db.session import _state
+
+    eng = _state["engine"]
+    return isinstance(exc, (OperationalError, InterfaceError)) and eng is not None and eng.dialect.name == "postgresql"
+
+
+def _refuse_while_down(user: dict) -> None:
+    if _down["id"] == user["id"] and time.time() < _down["until"]:
+        raise DataDown(_down["text"])
+
+
 def activate(user: dict) -> None:
     """Make ``user``'s data the one the agent serves."""
     cur = _active["user"]
     if cur is not None and cur["id"] == user["id"]:
         return
+    _refuse_while_down(user)
     with _switch_lock:
         cur = _active["user"]
         if cur is not None and cur["id"] == user["id"]:
             return
+        _refuse_while_down(user)  # the one before us in the queue just found out
         if cur is not None:
             _wait_worker_idle()
         backend = user.get("backend") or {}
@@ -684,7 +718,16 @@ def activate(user: dict) -> None:
         _point_storage(dest)
         eng = data_engine(user)
         set_engine(eng)
-        init_db(eng)
+        try:
+            init_db(eng)
+        except Exception as exc:
+            _active["user"] = None  # the engine is this account's now: nobody else may be served with it
+            if not is_data_down(exc):
+                raise
+            logger.warning("accounts: the data of %s cannot be opened: %s", user["username"], str(exc)[:500])
+            _down.update(id=user["id"], until=time.time() + DOWN_FOR_S, text=data_down_text(exc))
+            raise DataDown(_down["text"]) from exc
+        _down["id"] = None
         _active.update(user={k: v for k, v in user.items() if k != "password_hash"}, since=time.time())
         logger.info("accounts: active account → %s (%s, %s)", user["username"], dest, backend.get("type") or "sqlite")
         for fn in list(after_activate):
@@ -835,8 +878,8 @@ def startup() -> None:
     # No account active until a request with a valid session arrives.
 
 
-def user_from_request(request: Any) -> Optional[dict]:
-    return resolve_session(request.cookies.get(SESSION_COOKIE))
+def user_from_request(request: Any, idle: bool = False) -> Optional[dict]:
+    return resolve_session(request.cookies.get(SESSION_COOKIE), idle)
 
 
 def status() -> dict:

@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from sqlmodel import select
 
-from flowboard.db import get_session
+from flowboard.db import get_session, read_cache
 from flowboard.db.models import Asset, GrabChannel, GrabMark, GrabVideo
 from flowboard.services import media as media_service
 from flowboard.timestamps import utc_iso
@@ -1229,7 +1229,7 @@ def live_uses(fresh: bool = False) -> dict[str, dict[str, str]]:
         return _USES["map"]
     sessions: Optional[dict[str, str]] = None
     out: dict[str, dict[str, str]] = {}
-    for created, tid, dub_src, cut_src, sid in _clip_rows():
+    for created, tid, dub_src, cut_src, sid in read_cache.cached("grab:clips", _clip_rows, 0 if fresh else 10 * 60):
         if tid == "dub":
             tool, mid = "dub", dub_src
         else:

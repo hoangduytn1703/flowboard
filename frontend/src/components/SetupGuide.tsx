@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import { api } from "../api/client";
+import { api, asPoll } from "../api/client";
 import { openFlowTab, type SetupStatus, type SetupStep } from "../api/setup";
 import { useSetupStore } from "../store/setup";
 import { toast } from "../store/toast";
@@ -23,7 +23,7 @@ function useSetupPolling(active: boolean) {
       n += 1;
       const st = useSetupStore.getState().status;
       if (st && !st.ready && st.flow.connected && n % 3 === 0) void check();
-      else void refresh();
+      else void asPoll(refresh);
     }, 4000);
     return () => window.clearInterval(t);
   }, [active, refresh, check]);
@@ -273,7 +273,7 @@ export function FlowPill() {
   const busy = useSetupStore((s) => s.busy);
   useEffect(() => {
     void refresh();
-    const t = window.setInterval(() => void refresh(), 30000);
+    const t = window.setInterval(() => void asPoll(refresh), 30000);
     return () => window.clearInterval(t);
   }, [refresh]);
   if (!status) return null;

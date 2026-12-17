@@ -15,7 +15,10 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session, SQLModel, create_engine
 
 from flowboard.config import DB_PATH
+from flowboard.db import read_cache
 
+#: Seconds one address of a Postgres host gets to answer.
+CONNECT_TIMEOUT_S = 8
 
 #: A pooled Postgres connection idle longer than this is pinged before use.
 IDLE_PING_S = 60.0
@@ -65,8 +68,12 @@ def make_engine(url_or_path: Union[str, Path], schema: Optional[str] = None) -> 
         # No pool_pre_ping: on Neon every ping is a full round trip (~44 ms
         # from Vietnam), paid on each request. A connection is checked only
         # after sitting idle (Neon drops them when the compute suspends).
-        eng = create_engine(url, echo=False, pool_size=5, max_overflow=5)
+        # A connection that gets no answer gives up (there was no limit: a silent server left the app on "Đang khởi
+        # động…" for good, 17/12); one that dies later is noticed by the keepalives.
+        eng = create_engine(url, echo=False, pool_size=5, max_overflow=5, connect_args={
+            "connect_timeout": CONNECT_TIMEOUT_S, "keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3})
         _ping_when_idle(eng)
+        tracker = read_cache.track(eng)
         eng._fb_schema = schema  # type: ignore[attr-defined]
         if schema:
             # Raw ``text()`` SQL relies on the search_path (direct host, so it
@@ -81,6 +88,7 @@ def make_engine(url_or_path: Union[str, Path], schema: Optional[str] = None) -> 
             # ORM / Core statements name the schema explicitly on top of that.
             eng = eng.execution_options(schema_translate_map={None: schema})
             eng._fb_schema = schema  # type: ignore[attr-defined]
+            eng._fb_tracker = tracker  # type: ignore[attr-defined]
         return eng
     if url.startswith("sqlite"):
         eng = create_engine(url, echo=False, connect_args={"check_same_thread": False})

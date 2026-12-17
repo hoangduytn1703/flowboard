@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { checkPool, dismissPoolSwitch, getPool, openPoolFlowTab, type PoolStatus } from "../api/accountPool";
+import { asPoll } from "../api/client";
 import { toast } from "../store/toast";
 
 /**
@@ -18,7 +19,7 @@ export function AccountSwitchBanner() {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const tick = async () => {
       try {
-        const s = await getPool();
+        const s = await asPoll(getPool);
         if (!alive) return;
         setStatus(s);
         timer = setTimeout(tick, s.pending ? 5000 : 20000);

@@ -44,10 +44,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_SITE = "https://dflow.io.vn"
 #: How often a logged-in account is checked again with the website.
 REFRESH_S = 600
+#: …and while the app only sits there (in the tray, a page left open)
+IDLE_REFRESH_S = 30 * 60
 #: Logging in without the website (offline, or it is down) works this long after the last good check.
 OFFLINE_OK_S = 7 * 24 * 3600
-#: The account's API-kept settings (AI keys, Page tokens) are re-read after this.
-SETTINGS_TTL_S = 60
+#: The account's API-kept settings (AI keys, Page tokens) are re-read after this: a key added on another machine is seen
+#: here within it (or after a restart). Long, because pages ask for them all the time and each read wakes the database.
+SETTINGS_TTL_S = 30 * 60
 TIMEOUT = httpx.Timeout(25.0, connect=10.0)
 #: Shared settings keys that belong to one account and live behind the API (the rest are local copies).
 REMOTE_PREFIXES = ("secrets:", "fb_token:")
@@ -252,12 +255,14 @@ _checking: set[str] = set()
 _check_lock = threading.Lock()
 
 
-def maybe_refresh(user: dict) -> None:
+def maybe_refresh(user: dict, idle: bool = False) -> None:
+    """Ask the website again when the last answer is old. ``idle``: nobody is using the app right now (a timer, the
+    background loops) — asked less often, because each check also wakes the cloud database."""
     if not enabled():
         return
     name = user["username"]
     with _check_lock:
-        if name in _checking or time.time() - _last_check.get(name, 0.0) < REFRESH_S:
+        if name in _checking or time.time() - _last_check.get(name, 0.0) < (IDLE_REFRESH_S if idle else REFRESH_S):
             return
         _checking.add(name)
         _last_check[name] = time.time()

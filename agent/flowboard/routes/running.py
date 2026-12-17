@@ -36,7 +36,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Query
 from sqlmodel import select
 
-from flowboard.db import get_session
+from flowboard.db import get_session, read_cache
 from flowboard.db.models import Board, Node, Request
 from flowboard.timestamps import utc_iso
 
@@ -242,6 +242,8 @@ def _flow_items() -> list[dict[str, Any]]:
 
 _MEMORY_SOURCES = (_addon_items, _dub_items, _dub_split_items, _cut_items, _grab_items, _clean_items, _capcut_items, _zip_items, _op_items)
 _DB_SOURCES = (_dub_link_items, _assistant_items, _autopilot_items, _flow_items)
+#: How long the database half of the list may be repeated (work started on another machine shows within this).
+RUNNING_AGE_S = read_cache.IDLE_AGE_S
 _POOL = ThreadPoolExecutor(max_workers=len(_DB_SOURCES), thread_name_prefix="running")
 
 
@@ -251,7 +253,8 @@ def running() -> dict[str, Any]:
     # Every page asks this every few seconds. Four of the sources read the account's database (the dubbing link
     # library, the assistant, the auto-poster, Flow requests) — one after the other that was ~4 round trips to a
     # cloud database (~370 ms measured); side by side it is one.
-    futures = [_POOL.submit(source) for source in _DB_SOURCES]
+    # Kept until something is written here: an open page asks every 15 s, and the cloud database should get to sleep.
+    futures = [_POOL.submit(read_cache.cached, f"running:{source.__name__}", source, RUNNING_AGE_S) for source in _DB_SOURCES]
     for source in _MEMORY_SOURCES:
         try:
             items += source()

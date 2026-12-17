@@ -79,7 +79,7 @@ def _path() -> Path:
 # account without one adopts this machine's ``secrets.json``. Without login
 # (FLOWBOARD_AUTH=off, tests) the file is used as before.
 
-_CACHE_TTL_S = 60.0
+_CACHE_TTL_S = 30 * 60.0
 _cache: dict[str, tuple[float, dict]] = {}
 
 

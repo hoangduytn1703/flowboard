@@ -63,6 +63,10 @@ def _clean(body: ChannelBody) -> dict[str, Any]:
     return data
 
 
+#: the channel a clip is for, as a column (the clip's saved project next to it never has to travel)
+CLIP_CHANNEL = Board.data[("quicktool", "channel_id")].as_integer()  # type: ignore[index]
+
+
 def _counts(channel_ids: list[int]) -> tuple[dict[int, int], dict[int, int]]:
     """posts and clips per channel. Clips sit in ``board.data.quicktool.channel_id``
     (JSON), so boards are read once and counted here."""
@@ -73,10 +77,8 @@ def _counts(channel_ids: list[int]) -> tuple[dict[int, int], dict[int, int]]:
     with get_session() as s:
         for cid, n in s.exec(select(Post.channel_id, func.count()).where(Post.channel_id.in_(channel_ids)).group_by(Post.channel_id)).all():
             posts[int(cid)] = int(n)
-        for data in s.exec(select(Board.data)).all():
-            cid = ((data or {}).get("quicktool") or {}).get("channel_id")
-            if cid in channel_ids:
-                clips[cid] = clips.get(cid, 0) + 1
+        for cid in s.exec(select(CLIP_CHANNEL).where(CLIP_CHANNEL.in_(channel_ids))).all():
+            clips[int(cid)] = clips.get(int(cid), 0) + 1
     return posts, clips
 
 
@@ -111,8 +113,8 @@ def _material(channel_id: int) -> tuple[list[dict], list[dict]]:
         posts = s.exec(select(Post).where(Post.channel_id == channel_id).order_by(Post.id.desc())
                        .limit(svc.MAX_POSTS_IN_PROMPT)).all()
         post_rows = [{"kind": p.kind, "body": p.body, "hashtags": p.hashtags} for p in posts]
-        boards = [b for b in s.exec(select(Board).order_by(Board.id.desc())).all()
-                  if ((b.data or {}).get("quicktool") or {}).get("channel_id") == channel_id][:svc.MAX_CLIPS_IN_PROMPT]
+        boards = s.exec(select(Board.id, Board.name).where(CLIP_CHANNEL == channel_id).order_by(Board.id.desc())
+                        .limit(svc.MAX_CLIPS_IN_PROMPT)).all()
         clip_rows = []
         for b in boards:
             videos = s.exec(select(Node).where(Node.board_id == b.id, Node.type == "video").order_by(Node.id)).all()
@@ -195,7 +197,7 @@ def delete_channel(channel_id: int) -> dict:
             p.channel_id = None
             s.add(p)
         # Clips point at the channel inside their JSON; unlink them too.
-        for b in s.exec(select(Board)).all():
+        for b in s.exec(select(Board).where(CLIP_CHANNEL == channel_id)).all():
             qt = (b.data or {}).get("quicktool") or {}
             if qt.get("channel_id") == channel_id:
                 b.data = {**b.data, "quicktool": {**qt, "channel_id": None}}

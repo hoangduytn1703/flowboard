@@ -103,6 +103,8 @@ def login(body: LoginBody, request: Request, response: Response) -> dict:
         accounts.activate(user)
     except accounts.AccountBusy as exc:
         raise HTTPException(409, str(exc))
+    except accounts.DataDown as exc:
+        raise HTTPException(503, str(exc))
     # The agent runs on the user's own machine, so a local caller is "this machine" (its name);
     # only a caller from elsewhere is recorded by address.
     client = request.client.host if request.client else None

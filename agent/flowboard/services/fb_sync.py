@@ -26,6 +26,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
@@ -44,6 +45,8 @@ logger = logging.getLogger(__name__)
 
 WINDOW_DAYS = 30
 SYNC_EVERY_S = 30 * 60
+#: after a sync that failed
+RETRY_S = 5 * 60
 #: Opening "Lịch đăng" / "Bài viết" syncs again only when the last sync is older than this.
 STALE_S = 10 * 60
 #: A saved post and a Facebook post are the same text from this similarity up
@@ -384,12 +387,20 @@ def _parse_iso(value: Any) -> Optional[datetime]:
 
 
 async def run_loop() -> None:
-    """Background task: sync every page every :data:`SYNC_EVERY_S` while an account is open."""
+    """Background task: sync every page every :data:`SYNC_EVERY_S` while an account is open. The time is kept here, not
+    looked up every minute: that alone would keep the cloud database awake."""
+    from flowboard.db.session import current_engine
+
+    data, next_at = None, 0.0
     while True:
         await asyncio.sleep(60)
         try:
-            if has_engine():
-                await sync_all(max_age=SYNC_EVERY_S)
+            if not has_engine() or (current_engine() is data and time.time() < next_at):
+                continue
+            data, next_at = current_engine(), time.time() + RETRY_S
+            out = await sync_all(max_age=SYNC_EVERY_S)
+            if not out["busy"] and not any(c.get("error") for c in out["channels"]):
+                next_at = time.time() + SYNC_EVERY_S
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — the loop must outlive one bad sync

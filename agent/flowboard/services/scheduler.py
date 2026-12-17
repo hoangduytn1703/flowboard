@@ -167,6 +167,27 @@ def list_slots(start: Optional[datetime] = None, end: Optional[datetime] = None,
     return _decorate(list(items))
 
 
+def _calendar() -> dict[str, Any]:
+    """The slots still to go out: ``planned`` [(when, auto)] and whether one is being published right now. Kept until
+    something is written here (db/read_cache), so the loops can look every minute without asking the cloud database."""
+    from flowboard.db import read_cache
+
+    def read() -> dict[str, Any]:
+        with get_session() as s:
+            rows = s.exec(select(Schedule.status, Schedule.scheduled_at, Schedule.auto)
+                          .where(Schedule.status.in_(("planned", POSTING)))).all()  # type: ignore[union-attr]
+        return {"planned": [(_aware(at), bool(auto)) for st, at, auto in rows if st == "planned" and at is not None],
+                "posting": any(st == POSTING for st, _at, _auto in rows)}
+
+    return read_cache.cached("schedule:calendar", read)
+
+
+def due_mark() -> int:
+    """How many planned slots are past their time: when it changes, a kept answer that says "due" is out of date."""
+    now = _now()
+    return sum(1 for at, _auto in _calendar()["planned"] if at <= now)
+
+
 def due_slots() -> list[dict[str, Any]]:
     """Planned slots whose time has passed (newest due first is not wanted: oldest first)."""
     with get_session() as s:
@@ -569,6 +590,9 @@ async def tick() -> int:
     if not has_engine() or not plans.active_allows("facebook"):  # the account's plan lost Facebook posting
         return 0
     now = _now()
+    ahead = _calendar()
+    if not ahead["posting"] and not any(auto and at <= now for at, auto in ahead["planned"]):
+        return 0
     with get_session() as s:
         # cut off mid-publish (agent closed): say so instead of leaving it "posting" forever
         for stale in s.exec(select(Schedule).where(Schedule.status == POSTING, Schedule.updated_at < now - POSTING_STALE)).all():

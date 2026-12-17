@@ -29,7 +29,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select
 
 from flowboard import config
-from flowboard.db import get_session
+from flowboard.db import get_session, read_cache
 from flowboard.db.models import (
     FLOW_PROJECT_SETTING_KEY,
     AppSetting,
@@ -138,9 +138,13 @@ def _stored_override() -> Optional[str]:
     database, and refusing every generation over it would be worse than
     quietly falling back to the env default.
     """
-    try:
+    def read() -> Optional[str]:
         with get_session() as s:
             row = s.get(AppSetting, FLOW_PROJECT_SETTING_KEY)
+            return row.value if row is not None else None
+
+    try:
+        stored = read_cache.polled("flow:project", read)
     except SQLAlchemyError:
         # The settings table is missing on a database that predates it and has
         # not been through init_db yet. An env-only install never needed this
@@ -151,9 +155,7 @@ def _stored_override() -> Optional[str]:
             exc_info=True,
         )
         return None
-    if row is None:
-        return None
-    value = (row.value or "").strip()
+    value = (stored or "").strip()
     if not value or not _is_valid(value):
         return None
     return value

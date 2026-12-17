@@ -1,7 +1,7 @@
 import { SetupCard } from "../../components/SetupGuide";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { clipReady, clipThumbUrl, listBoardSummaries, type BoardSummary } from "../../api/client";
+import { asPoll, clipReady, clipThumbUrl, listBoardSummaries, type BoardSummary } from "../../api/client";
 import { ZipSaveButton } from "../../components/ZipSaveButton";
 import { getHistorySummary, listHistory, type HistoryRow, type HistorySummary } from "../../api/history";
 import { useFlowCredits } from "../../components/credits";
@@ -158,7 +158,7 @@ export function TodayPage() {
   }, [load]);
   // Refresh while something runs (10 s), otherwise every minute.
   useEffect(() => {
-    const t = setInterval(() => void load(), running.length ? 10_000 : 60_000);
+    const t = setInterval(() => void asPoll(load), running.length ? 10_000 : 60_000);
     return () => clearInterval(t);
   }, [load, running.length]);
 

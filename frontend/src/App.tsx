@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { Board } from "./canvas/Board";
@@ -13,7 +13,7 @@ import { Toaster } from "./components/Toaster";
 import { DialogHost } from "./components/Dialogs";
 import { MediaViewerHost } from "./components/MediaViewer";
 import { AppUpdateBanner } from "./components/AppUpdate";
-import { AppLoading } from "./components/AppLoading";
+import { AppLoading, DataDown } from "./components/AppLoading";
 import { GenerationDialog } from "./components/GenerationDialog";
 import { ResultViewer } from "./components/ResultViewer";
 import { ForcedSetupGate } from "./components/ForcedSetupGate";
@@ -60,6 +60,8 @@ function AppInner() {
   const loadInitialBoard = useBoardStore((s) => s.loadInitialBoard);
   const loadReferences = useReferencesStore((s) => s.load);
   const loading = useBoardStore((s) => s.loading);
+  const dataDown = useBoardStore((s) => s.dataDown && !s.boardsLoaded);
+  const error = useBoardStore((s) => s.error);
   const boardId = useBoardStore((s) => s.boardId);
   const uiMode = useSettingsStore((s) => s.uiMode);
   const ran = useRef(false);
@@ -68,9 +70,7 @@ function AppInner() {
   // from its URL (?post=, ?assistant=, ?job=) and whatever was clicked in between (30/10).
   const [booted, setBooted] = useState(false);
 
-  useEffect(() => {
-    if (ran.current) return;
-    ran.current = true;
+  const start = useCallback(() => {
     void loadInitialBoard().finally(() => setBooted(true));
     // Fire-and-forget: panel renders the loading state inline and the
     // app stays usable even if references fail to hydrate.
@@ -81,6 +81,22 @@ function AppInner() {
     }
   }, [loadInitialBoard, loadReferences]);
 
+  useEffect(() => {
+    if (ran.current) return;
+    ran.current = true;
+    start();
+  }, [start]);
+
+  // The database is down: say so and keep trying — once it answers, the app opens by itself.
+  useEffect(() => {
+    if (!dataDown) return;
+    const t = window.setInterval(() => { if (!useBoardStore.getState().loading) start(); }, 20_000);
+    return () => window.clearInterval(t);
+  }, [dataDown, start]);
+
+  if (dataDown) {
+    return <DataDown message={error ?? ""} onRetry={start} />;
+  }
   if (!booted || (loading && boardId === null)) {
     return <AppLoading />;
   }

@@ -31,6 +31,7 @@ from flowboard.timestamps import utc_iso
 # Same reason: how request types are classified is shared with the worker
 # rather than restated here. See `list_board_requests`.
 from flowboard.request_types import MEDIA_PRODUCING_TYPES, SIDECAR_REQUEST_TYPES
+from flowboard.services import board_rows
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +93,7 @@ def _video_states(media_ids: set[str]) -> dict[str, str]:
 
     if not media_ids:
         return {}
-    with get_session() as s:
-        paths = dict(s.exec(select(Asset.uuid_media_id, Asset.local_path).where(Asset.uuid_media_id.in_(media_ids))).all())
+    paths = board_rows.asset_paths(media_ids)
     out: dict[str, str] = {}
     for mid in media_ids:
         path = paths.get(mid)
@@ -109,12 +109,11 @@ def _video_states(media_ids: set[str]) -> dict[str, str]:
 def _board_summary(board: Board, nodes: list[tuple], videos: Optional[dict[str, str]] = None) -> dict:
     """The board row plus what the Quicktool home and "Hôm nay" need to draw
     its card: scene / clip progress, a thumbnail, failed nodes and the
-    finished clip. ``nodes`` are this board's ``(type, status, data)``."""
-    scenes = [(st, d) for t, st, d in nodes if t == "image"]
-    clips = [(st, d) for t, st, d in nodes if t == "video"]
-    exports = [d for t, _st, d in nodes if t in ("export", "merge") and (d or {}).get("mediaId")]
-    thumb = next((d.get("mediaId") for t, _st, d in nodes
-                  if t in ("image", "visual_asset", "Storyboard") and (d or {}).get("mediaId")), None)
+    finished clip. ``nodes`` are this board's ``(type, status, media id)``."""
+    scenes = [(st, m) for t, st, m in nodes if t == "image"]
+    clips = [(st, m) for t, st, m in nodes if t == "video"]
+    exports = [m for t, _st, m in nodes if t in ("export", "merge") and m]
+    thumb = next((m for t, _st, m in nodes if t in ("image", "visual_asset", "Storyboard") and m), None)
     qt = (board.data or {}).get("quicktool") or {}
     return {
         "id": board.id,
@@ -123,15 +122,15 @@ def _board_summary(board: Board, nodes: list[tuple], videos: Optional[dict[str, 
         "created_at": board.created_at,
         "summary": {
             "scenes": len(scenes),
-            "scenes_done": sum(1 for _st, d in scenes if (d or {}).get("mediaId")),
+            "scenes_done": sum(1 for _st, m in scenes if m),
             "clips": len(clips),
-            "clips_done": sum(1 for _st, d in clips if (d or {}).get("mediaId")),
+            "clips_done": sum(1 for _st, m in clips if m),
             # Scenes / clips whose last generation failed (Flow dropped it…).
             "errors": sum(1 for st, _d in scenes + clips if st == "error"),
             "clip_errors": sum(1 for st, _d in clips if st == "error"),
             "exported": bool(exports),
-            "export_media": exports[-1].get("mediaId") if exports else None,
-            "video": (videos or {}).get(exports[-1].get("mediaId")) if exports else None,
+            "export_media": exports[-1] if exports else None,
+            "video": (videos or {}).get(exports[-1]) if exports else None,
             "downloaded_at": qt.get("downloaded_at"),
             "thumbnail": thumb,
         },
@@ -147,19 +146,12 @@ def list_boards(summary: bool = Query(False)):
         except Exception as exc:  # noqa: BLE001 — the library must always load
             import logging
             logging.getLogger(__name__).warning("boards: could not give old edit imports a clip: %s", exc)
-    with get_session() as s:
-        boards = s.exec(select(Board)).all()
-        if summary:
-            # One query for every board's nodes: per-board queries cost a
-            # round trip each (~44 ms on Neon) and the library lists them all.
-            by_board: dict[int, list[tuple]] = {}
-            for bid, t, st, d in s.exec(select(Node.board_id, Node.type, Node.status, Node.data)).all():
-                by_board.setdefault(bid, []).append((t, st, d))
-            finals = {d["mediaId"] for rows in by_board.values() for t, _st, d in rows
-                      if t in ("export", "merge") and (d or {}).get("mediaId")}
-            videos = _video_states(finals)
-            return [_board_summary(b, by_board.get(b.id, []), videos) for b in boards]
-        return boards
+    # Light: a dubbed clip's saved project and the narrations stay in the database (GET /{id} has them) — see board_rows.
+    boards, by_board = board_rows.rows()
+    if summary:
+        videos = _video_states({m for nodes in by_board.values() for t, _st, m in nodes if t in ("export", "merge") and m})
+        return [_board_summary(b, by_board.get(b.id, []), videos) for b in boards]
+    return boards
 
 
 @router.get("/disk-status")
@@ -181,14 +173,8 @@ def storage_scan() -> dict:
     board, which can be slow with a big library — so the Library page only
     runs this from its "🔍 Quét bộ nhớ" button, not on every page load."""
     with get_session() as s:
-        boards = s.exec(select(Board)).all()
-        by_board_nodes: dict[int, list[tuple]] = {}
-        for bid, t, st, d in s.exec(select(Node.board_id, Node.type, Node.status, Node.data)).all():
-            by_board_nodes.setdefault(bid, []).append((t, st, d))
-        board_media: dict[int, set[str]] = {
-            b.id: {d.get("mediaId") for _t, _st, d in by_board_nodes.get(b.id, []) if (d or {}).get("mediaId")}
-            for b in boards
-        }
+        boards, by_board_nodes = board_rows.rows()
+        board_media: dict[int, set[str]] = {b.id: {m for _t, _st, m in by_board_nodes.get(b.id, []) if m} for b in boards}
         all_ids: set[str] = set().union(*board_media.values()) if board_media else set()
         sizes: dict[str, int] = {}
         if all_ids:
@@ -350,6 +336,8 @@ def update_board(board_id: int, body: BoardUpdate):
                 elif isinstance(value, dict) and isinstance(merged.get(key), dict):
                     # One level deep: a caller that only knows `{"quicktool": {"step": 3}}`
                     # must not erase the template / product the board was made from.
+                    if key == "quicktool":  # the lists' copy has no saved project: sending it back must not erase it
+                        value = board_rows.keep_heavy(merged[key], value)
                     merged[key] = {**merged[key], **value}
                 else:
                     merged[key] = value

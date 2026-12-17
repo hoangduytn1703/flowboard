@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { clipReady, clipThumbUrl, listBoardSummaries, mediaUrl, type BoardSummary } from "../../api/client";
+import { asPoll, clipReady, clipThumbUrl, listBoardSummaries, mediaUrl, type BoardSummary } from "../../api/client";
 import { ZipSaveButton } from "../../components/ZipSaveButton";
 import { listPosts, splitTags, type SavedPost } from "../../api/posts";
 import {
@@ -91,7 +91,7 @@ export function SchedulePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
-    const t = setInterval(() => void load(), 60_000);
+    const t = setInterval(() => void asPoll(load), 60_000);
     return () => clearInterval(t);
   }, [load]);
 

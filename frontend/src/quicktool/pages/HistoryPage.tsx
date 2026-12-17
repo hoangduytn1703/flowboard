@@ -4,7 +4,7 @@
 // POST /api/requests. Renders inside the quicktool layout like ProductsPage.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { listBoards, mediaUrl, type Board } from "../../api/client";
+import { asPoll, listBoards, mediaUrl, type Board } from "../../api/client";
 import {
   HISTORY_STATUS_OPTIONS,
   HISTORY_TYPE_OPTIONS,
@@ -150,8 +150,8 @@ export function HistoryPage() {
     const t = setInterval(() => {
       setNow(Date.now());
       if (hasLive) {
-        void loadFirst();
-        loadSummary();
+        void asPoll(loadFirst);
+        asPoll(loadSummary);
       }
     }, hasLive ? LIVE_POLL_MS : 30_000);
     return () => clearInterval(t);

@@ -4,15 +4,18 @@ import json
 import os
 import hmac
 import logging
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Header, Request as FastAPIRequest
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from sqlalchemy.exc import OperationalError
 
 from flowboard.config import EXTENSION_WS_PORT, WS_HOST
-from flowboard.db import get_session, init_db
+from flowboard.db import get_session, init_db, read_cache
 from flowboard.db.models import Node, Request
+from flowboard.services import scheduler as scheduler_service
 from flowboard.routes import activity, auth, boards, chat, edges, flow_debug, flow_projects, llm, media, nodes, plans, projects, prompt, templates, upload, vision
 from flowboard.routes import provider_jobs as provider_jobs_route
 from flowboard.routes import drama as drama_route
@@ -210,6 +213,19 @@ async def _licence_error(_request: FastAPIRequest, exc: licensing.LicenseError):
     return JSONResponse({"detail": str(exc)}, status_code=403)
 
 
+def _data_down(text: str) -> JSONResponse:
+    """The cloud database does not answer: the pages show it as what it is (frontend api/client.ts DataDownError)."""
+    return JSONResponse({"detail": text, "code": "data_down"}, status_code=503)
+
+
+@app.exception_handler(OperationalError)
+async def _database_error(_request: FastAPIRequest, exc: OperationalError):
+    if not accounts.is_data_down(exc):
+        raise exc
+    logger.warning("database unreachable: %s", str(exc)[:500])
+    return _data_down(accounts.data_down_text(exc))
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=ALLOWED_ORIGIN.pattern,
@@ -221,6 +237,45 @@ app.add_middleware(
 #: Reachable without a login: logging in itself, health, and the extension's
 #: callback (authenticated by its own secret).
 OPEN_PATHS = {"/api/account/login", "/api/account/me", "/api/health", "/api/ext/callback", "/api/app/connect"}
+
+
+#: What a page's timer asks again and again (header ``X-DFlow-Poll``): the last answer is repeated while nothing was
+#: written here, so a page left open costs the cloud database nothing (db/read_cache).
+POLLED = {"/api/boards", "/api/history", "/api/history/summary", "/api/posts",
+          "/api/schedule", "/api/schedule/due", "/api/schedule/facebook"}
+
+
+def _is_poll(request: FastAPIRequest) -> bool:
+    return request.method == "GET" and request.headers.get("x-dflow-poll") == "1"
+
+
+def _poll_key(request: FastAPIRequest) -> tuple:
+    # the answers also depend on the clock: which planned posts are due by now, what "today" is
+    return ("poll", request.url.path, request.url.query, scheduler_service.due_mark(), time.strftime("%Y-%m-%d"))
+
+
+@app.middleware("http")
+async def _repeat_polls(request: FastAPIRequest, call_next):
+    if not _is_poll(request):
+        return await call_next(request)
+    read_cache.idle.set(True)
+    if request.url.path not in POLLED:
+        return await call_next(request)
+    try:
+        key = await asyncio.to_thread(_poll_key, request)
+    except OperationalError as exc:  # here the handler above is not around yet
+        if not accounts.is_data_down(exc):
+            raise
+        return _data_down(accounts.data_down_text(exc))
+    before = read_cache.version()
+    body = read_cache.peek(key)
+    if body is None:
+        response = await call_next(request)
+        if response.status_code != 200:
+            return response
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        read_cache.keep(key, body, before)
+    return Response(content=body, media_type="application/json")
 
 
 @app.middleware("http")
@@ -262,13 +317,15 @@ async def _track_long_ops(request: FastAPIRequest, call_next):
 async def _require_login(request: FastAPIRequest, call_next):
     path = request.url.path
     if accounts.auth_enabled() and (path.startswith("/api/") or path.startswith("/media/")) and path not in OPEN_PATHS:
-        user = accounts.user_from_request(request)
+        user = accounts.user_from_request(request, idle=_is_poll(request))
         if user is None:
             return JSONResponse({"detail": "Chưa đăng nhập"}, status_code=401)
         try:
             await asyncio.to_thread(accounts.activate, user)
         except accounts.AccountBusy as exc:
             return JSONResponse({"detail": str(exc)}, status_code=409)
+        except accounts.DataDown as exc:
+            return _data_down(str(exc))
         # The account's plan (plans.py) decides which feature routes it may call.
         need = account_plans.feature_for(request.method, path)
         if need and not any(account_plans.allows(user, f) for f in need):

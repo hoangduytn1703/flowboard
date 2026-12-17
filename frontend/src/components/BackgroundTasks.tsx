@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { api } from "../api/client";
+import { api, asPoll } from "../api/client";
 import "./backgroundTasks.css";
 
 /** One piece of heavy work the agent is doing (`GET /api/running`). */
@@ -124,7 +124,7 @@ export function BackgroundTasks() {
   // and when a page announces new work.
   useEffect(() => {
     void load();
-    const t = window.setInterval(() => void load(), items.length ? POLL_ACTIVE_MS : POLL_IDLE_MS);
+    const t = window.setInterval(() => void asPoll(load), items.length ? POLL_ACTIVE_MS : POLL_IDLE_MS);
     return () => window.clearInterval(t);
   }, [load, items.length]);
   useEffect(() => { void load(); }, [load, pathname]);

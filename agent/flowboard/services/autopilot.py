@@ -440,6 +440,27 @@ def _claim(plan_id: int, slot_at: datetime, status: str, error: str = "") -> Opt
         return run.id
 
 
+def _quiet(now: datetime) -> bool:
+    """Nothing for :func:`tick` to do, judged from what was last read (db/read_cache): every slot coming up (or just
+    missed) has its run and no run is unfinished."""
+    from flowboard.db import read_cache
+
+    def read() -> tuple[list[tuple], list[tuple]]:
+        with get_session() as s:
+            plans = [(p.id, list(p.days), list(p.times), p.lead_minutes, _aware(p.enabled_at))
+                     for p in s.exec(select(AutoPlan).where(AutoPlan.enabled == True)).all()]  # noqa: E712
+            runs = s.exec(select(AutoRun.plan_id, AutoRun.slot_at, AutoRun.status)
+                          .where((AutoRun.slot_at >= now - 2 * MISSED_LOOKBACK) | AutoRun.status.in_(ACTIVE))).all()  # type: ignore[union-attr]
+        return plans, [(pid, _aware(at), st) for pid, at, st in runs]
+
+    plans, runs = read_cache.cached("autopilot:quiet", read)
+    if any(st in ACTIVE for _pid, _at, st in runs):
+        return False
+    have = {(pid, at) for pid, at, _st in runs}
+    return all((pid, at) in have for pid, days, times, lead, since in plans
+               for at in slots_between(days, times, max(since or now, now - MISSED_LOOKBACK), now + timedelta(minutes=lead)))
+
+
 async def tick() -> int:
     """Claim and start the slots coming up within each enabled plan's lead time; list the ones missed; pick up runs
     left halfway (restart) or waiting to retry. Returns how many runs were started."""
@@ -448,6 +469,8 @@ async def tick() -> int:
     if not has_engine() or not plans.active_allows("autopilot"):  # not in the account's plan (any more)
         return 0
     now = _now()
+    if _quiet(now):
+        return 0
     started = 0
     with get_session() as s:
         plans = s.exec(select(AutoPlan).where(AutoPlan.enabled == True)).all()  # noqa: E712
