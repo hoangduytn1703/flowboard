@@ -151,12 +151,12 @@ export function PartsTable({ rows, onRows, duration, disabled, showAll, now, onP
                 <MinSec value={r.start} onChange={(v) => set(r.key, { start: v })} disabled={disabled} bad={bad("start")} label={`Đoạn ${i + 1} — bắt đầu`}
                         hint={c.startFrom ? c.start : null} hintTitle={c.startFrom === "prev" ? "Để trống = bắt đầu ở cuối đoạn trước" : "Để trống = từ đầu video"}
                         inputRef={(el) => { firstBox.current[r.key] = el; }} />
-                {now && <button type="button" className="ct-pt__now" disabled={disabled} title="Lấy giờ video đang xem làm giờ bắt đầu" onClick={() => take(r.key, "start")}>⏱</button>}
+                {now && <button type="button" className="ct-pt__now" disabled={disabled} title="Lấy giờ video đang xem làm giờ bắt đầu" aria-label={`Đoạn ${i + 1}: lấy giờ đang xem làm giờ bắt đầu`} onClick={() => take(r.key, "start")}>⏱</button>}
               </span>
               <span className="ct-pt__time">
                 <MinSec value={r.end} onChange={(v) => set(r.key, { end: v })} disabled={disabled} bad={bad("end")} label={`Đoạn ${i + 1} — kết thúc`}
                         hint={c.endFrom ? c.end : null} hintTitle={c.endFrom === "video" ? "Để trống = tới hết video" : "Để trống = tới đầu đoạn sau"} />
-                {now && <button type="button" className="ct-pt__now" disabled={disabled} title="Lấy giờ video đang xem làm giờ kết thúc" onClick={() => take(r.key, "end")}>⏱</button>}
+                {now && <button type="button" className="ct-pt__now" disabled={disabled} title="Lấy giờ video đang xem làm giờ kết thúc" aria-label={`Đoạn ${i + 1}: lấy giờ đang xem làm giờ kết thúc`} onClick={() => take(r.key, "end")}>⏱</button>}
               </span>
               <small className="ct-pt__len">{len !== null ? clockText(len) : "—"}</small>
               <input className={`qt-input${bad("title") ? " is-bad" : ""}`} value={r.title} maxLength={80} disabled={disabled} placeholder="Tên đoạn *"
@@ -165,9 +165,9 @@ export function PartsTable({ rows, onRows, duration, disabled, showAll, now, onP
                      aria-label={`Đoạn ${i + 1} — tiêu đề phụ (không bắt buộc)`} onChange={(e) => set(r.key, { subtitle: e.target.value })}
                      onKeyDown={(e) => { if (e.key === "Enter" && i === rows.length - 1) { e.preventDefault(); add(); } }} />
               <span className="ct-pt__btns">
-                {onPlay && <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" disabled={len === null} title="Xem đoạn này"
+                {onPlay && <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" disabled={len === null} title="Xem đoạn này" aria-label={`Xem đoạn ${i + 1}`}
                                    onClick={() => { if (c.start !== null && c.end !== null) onPlay(c.start, c.end); }}>▶</button>}
-                <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" disabled={disabled} title="Bỏ đoạn này" onClick={() => remove(r.key)}>🗑</button>
+                <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" disabled={disabled} title="Bỏ đoạn này" aria-label={`Bỏ đoạn ${i + 1}`} onClick={() => remove(r.key)}>🗑</button>
               </span>
             </div>
             {(show || noTitle) && <p className="ct-pt__err">⚠ {[show ? c.why : "", noTitle ? "thiếu tên đoạn" : ""].filter(Boolean).join(" · ")}</p>}
@@ -176,8 +176,8 @@ export function PartsTable({ rows, onRows, duration, disabled, showAll, now, onP
       })}
       <div className="ct-pt__foot">
         <button type="button" className="qt-btn qt-btn--small" disabled={disabled || rows.length >= MAX_PARTS} onClick={add}>＋ Thêm đoạn</button>
-        <small>Mỗi giờ là hai ô: <b>phút</b> và <b>giây</b> (chỉ gõ số, Tab sang ô kế). Bỏ trống <b>Kết thúc</b> = tới đầu đoạn sau, đoạn cuối = tới hết
-          video; bỏ trống <b>Bắt đầu</b> = nối tiếp đoạn trước — giờ tool tự hiểu hiện màu xám.{now ? " ⏱ = lấy giờ video đang xem." : ""}</small>
+        <small title="Mỗi giờ là hai ô phút và giây (chỉ gõ số, Tab sang ô kế). Bỏ trống Bắt đầu = nối tiếp đoạn trước. Giờ tool tự hiểu hiện màu xám.">
+          Bỏ trống <b>Kết thúc</b> = tới đoạn sau / hết video{now ? " · ⏱ = giờ video đang xem" : ""}</small>
       </div>
     </div>
   );

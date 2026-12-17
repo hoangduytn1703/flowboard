@@ -251,6 +251,38 @@ def test_typed_parts_skip_the_ai_and_are_cut_back_to_the_video(monkeypatch):
         video_cut.SESSIONS.pop(s.id, None)
 
 
+def test_typed_parts_and_cut_now_never_hear_the_video(monkeypatch):
+    """Typed parts are cut as soon as the video is down; "✂️ Cắt luôn" downloads only and waits for the seller's parts —
+    neither runs Whisper (a part wanting subtitles is heard in the editor)."""
+    monkeypatch.setattr(video_cut, "_pump", lambda: None)
+
+    def prepared(x):
+        x.duration_s, x.prepared, x.heard = 120.0, True, False
+
+    def no_whisper(*a, **k):
+        raise AssertionError("must not run Whisper")
+
+    monkeypatch.setattr(video_cut, "_prepare", prepared)
+    monkeypatch.setattr(video_cut, "_hear", no_whisper)
+    monkeypatch.setattr(video_cut, "hear_later", no_whisper)
+    cut_with: list = []
+    monkeypatch.setattr(video_cut, "_cut_all", lambda x, rows, base: cut_with.append(rows))
+    _, (s,) = video_cut.start(links=["https://youtu.be/a"], media=[], how="manual", rows=[{"start": 0, "end": 73, "title": "Một"}])
+    _, (q1, q2) = video_cut.start(links=["https://youtu.be/b", "https://youtu.be/c"], media=[], quick=True, how="ai", prompt="x")
+    try:
+        video_cut._run(s)
+        assert s.error is None and len(cut_with) == 1
+        for q in (q1, q2):
+            assert q.quick and q.ask and q.how == "manual" and not q.rows
+            video_cut._run(q)
+            assert q.status == "review" and q.error is None and q.hear == "" and not q.rows
+            assert video_cut.public(q)["quick"] is True
+        assert len(cut_with) == 1  # nothing is cut before the seller's parts arrive
+    finally:
+        for x in (s, q1, q2):
+            video_cut.SESSIONS.pop(x.id, None)
+
+
 def test_analyse_first_then_each_video_waits_for_its_parts(monkeypatch):
     """"🔍 Phân tích": several videos are downloaded + heard, each then waits (review, no rows) with its length known."""
     monkeypatch.setattr(video_cut, "_pump", lambda: None)

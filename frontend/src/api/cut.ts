@@ -80,6 +80,8 @@ export interface CutSession {
   stopping?: boolean;
   /** analysed first: waits for its parts (status review with no rows) */
   ask?: boolean;
+  /** "✂️ Cắt luôn": downloaded only (never heard, no AI) — the seller types / pastes the parts, even while it downloads */
+  quick?: boolean;
   /** Whisper in the background of an analysed video: "" (not asked) | wait | run | done | skip | error — the parts
    * can be typed and cut while it runs; the AI's pick and the subtitles wait for it */
   hear?: "" | "wait" | "run" | "done" | "skip" | "error";
@@ -114,6 +116,8 @@ export interface CutStart {
   title_lang?: string;
   /** "🔍 Phân tích": only download + hear; each video then waits for its parts (typed, or the AI's) */
   analyze?: boolean;
+  /** "✂️ Cắt luôn": only download (no hearing, no AI); each video then waits for the parts typed / pasted on its card */
+  quick?: boolean;
   /** "Tự cắt" (how manual): the parts typed by the seller, seconds */
   rows?: { start: number; end: number; title: string; subtitle?: string }[];
   /** a saved "★ Mẫu chỉnh sửa" (frame, background, sticker, blur boxes…) every part is rendered in; null = raw pieces */

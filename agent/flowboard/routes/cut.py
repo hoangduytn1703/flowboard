@@ -49,6 +49,8 @@ class StartBody(BaseModel):
     rows: list[Row] = Field(default_factory=list, max_length=100)
     #: "🔍 Phân tích": download + hear only; each video then waits for its parts (typed, or the AI's via /suggest)
     analyze: bool = False
+    #: "✂️ Cắt luôn": download only (never heard, no AI); each video then waits for the parts the seller types / pastes
+    quick: bool = False
     prompt: str = Field(default="", max_length=8000)
     #: the language of the titles the AI writes ("" = what the request says, else Vietnamese)
     title_lang: str = Field(default="", max_length=40)
@@ -138,7 +140,8 @@ def start(body: StartBody) -> dict[str, Any]:
         run_id, made = video_cut.start(links=body.links, media=[m.model_dump() for m in body.media], how=body.how,
                                        prompt=body.prompt, min_s=body.min_s, max_s=body.max_s, max_parts=body.max_parts,
                                        review=body.review, channel_id=body.channel_id, look=look,
-                                       title_lang=body.title_lang, rows=[r.model_dump() for r in body.rows], analyze=body.analyze)
+                                       title_lang=body.title_lang, rows=[r.model_dump() for r in body.rows], analyze=body.analyze,
+                                       quick=body.quick)
     except video_cut.CutError as exc:
         raise HTTPException(400, str(exc))
     return {"run_id": run_id, "sessions": [video_cut.public(s, brief=True) for s in made]}

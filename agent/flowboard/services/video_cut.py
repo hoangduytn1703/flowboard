@@ -122,6 +122,9 @@ class Session:
     #: "🔍 Phân tích" first: the video is downloaded and heard, then waits (status review, no rows) for the seller to
     #: type the parts or ask the AI — with the real length known
     ask: bool = False
+    #: "✂️ Cắt luôn": downloaded only — never heard, no AI; the seller types / pastes the parts on the card (even while
+    #: it downloads) and cuts. A part wanting subtitles is heard later in the editor ("🎧 Nghe lời").
+    quick: bool = False
     #: Whisper in the background of an analysed video ("" = not asked / an older session, wait, run, done, skip, error):
     #: the parts can be typed and cut while it runs; only the AI's pick and the subtitles wait for it
     hear: str = ""
@@ -146,7 +149,7 @@ class Session:
 
     SAVED = ("id", "run_id", "url", "source_media_id", "how", "prompt", "min_s", "max_s", "max_parts", "review", "channel_id",
              "status", "phase", "progress", "title", "duration_s", "width", "height", "language", "segments", "heard", "prepared",
-             "rows", "by", "note", "name", "title_lang", "ask", "hear", "hear_progress", "hear_error", "adjust", "speed", "volume", "parts", "look",
+             "rows", "by", "note", "name", "title_lang", "ask", "quick", "hear", "hear_progress", "hear_error", "adjust", "speed", "volume", "parts", "look",
              "error", "started_at", "position")
 
     def to_dict(self) -> dict[str, Any]:
@@ -419,7 +422,7 @@ def status() -> dict[str, Any]:
 def start(*, links: list[str], media: list[dict[str, Any]], how: str = "ai", prompt: str = "", min_s: Any = None,
           max_s: Any = None, max_parts: Any = 0, review: bool = False, channel_id: Optional[int] = None,
           look: Optional[dict] = None, title_lang: Any = "", rows: Any = None,
-          analyze: bool = False) -> tuple[str, list[Session]]:
+          analyze: bool = False, quick: bool = False) -> tuple[str, list[Session]]:
     """One session per link / file, all in one run (their parts are one batch in the editor). ``look`` = a saved
     "★ Mẫu chỉnh sửa" (:func:`dub.look_preset`) every part is rendered in. ``how == "manual"`` ("Tự cắt") takes the
     parts from ``rows`` and one video only. Returns ``(run_id, sessions)``."""
@@ -442,6 +445,8 @@ def start(*, links: list[str], media: list[dict[str, Any]], how: str = "ai", pro
         raise CutError(f"Đang có {len(busy)} video chờ cắt — đợi bớt rồi thêm tiếp")
     how = normalize_how(how)
     prompt = clean_prompt(prompt)
+    if quick:  # "✂️ Cắt luôn": like "Phân tích" without the hearing — only the download, then the seller's parts
+        analyze = True
     if analyze:  # only download + hear now; how to cut is chosen per video afterwards
         how, prompt = "manual", ""
     if how == "prompt" and not prompt:
@@ -458,7 +463,7 @@ def start(*, links: list[str], media: list[dict[str, Any]], how: str = "ai", pro
     for i, (kind, value) in enumerate(items):
         s = Session(id=_uid(), run_id=run_id, how=how, prompt=prompt, min_s=lo, max_s=hi,
                     max_parts=normalize_max_parts(max_parts), review=bool(review), channel_id=channel_id,
-                    title_lang=normalize_title_lang(title_lang), ask=bool(analyze),
+                    title_lang=normalize_title_lang(title_lang), ask=bool(analyze), quick=bool(quick),
                     look=dub.normalize_look_preset(look) if look else None, started_at=now, position=i)
         if kind == "url":
             s.url = str(value)[:2000]
@@ -504,10 +509,15 @@ def _run(s: Session) -> None:
         if s.ask and not s.rows:
             # "🔍 Phân tích": ready — the seller now types the parts or asks the AI (the card shows the editor).
             # The words are heard in the background: nothing waits for Whisper but the AI's pick and the subtitles.
+            # "✂️ Cắt luôn" is never heard: the seller's parts only.
+            if s.quick:
+                s.status, s.phase, s.progress = "review", "Đã tải xong — nhập các đoạn rồi bấm ✂️ Cắt", 100
+                return
             s.status, s.phase, s.progress = "review", "Đã tải xong — chọn các đoạn rồi bấm ✂️ Cắt", 100
             hear_later(s)
             return
-        if not s.heard and s.hear != "skip":
+        # typed parts never wait for Whisper (a part wanting subtitles is heard in the editor: "🎧 Nghe lời")
+        if not s.heard and s.hear != "skip" and s.how != "manual":
             _hear(s, progress=lambda p: _set(s, "Đang nghe lời trong video (Whisper)", 8 + p * 0.5), stop=lambda: s.stop)
         if s.how == "manual":
             # "Tự cắt": the seller's parts, now checked against the video's real length
@@ -539,7 +549,8 @@ def _run(s: Session) -> None:
 
 
 def _prepare(s: Session) -> None:
-    """Download (link) → probe; a video that was not sent to be analysed is heard right away (Whisper)."""
+    """Download (link) → probe. A video the AI picks the parts of is heard right away (Whisper); one sent to be analysed
+    first is heard in the background afterwards; one with typed parts / "✂️ Cắt luôn" is not heard here at all."""
     from flowboard.services.video_fetch import FetchError, extract_url, fetch_video
 
     assert s.work is not None
@@ -573,7 +584,7 @@ def _prepare(s: Session) -> None:
     s.segments, s.heard = [], False
     s.prepared = True
     persist(s)
-    if not s.ask:
+    if not s.ask and s.how != "manual":
         _hear(s, progress=lambda p: _set(s, "Đang nghe lời trong video (Whisper)", 8 + p * 0.5), stop=lambda: s.stop)
         persist(s)
 

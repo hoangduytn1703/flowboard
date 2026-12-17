@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { announceRunning } from "../../components/BackgroundTasks";
 import { askConfirm } from "../../components/Dialogs";
@@ -12,15 +12,16 @@ import { StopButton } from "../../components/StopButton";
 import {
   cutAgain, cutNow, deleteCutSessions, getCutStatus, hearCut, isBusy, isHearing, LENGTHS, listCutParts, listCutSessions,
   listCutPrompts, pipeText, startCut, stopCut, suggestCut,
-  type CutHow, type CutPartView, type CutPrompt, type CutSession, type CutToolStatus,
+  type CutPartView, type CutPrompt, type CutSession, type CutToolStatus,
 } from "../../api/cut";
 import { grabMedia } from "../../api/grab";
 import { ChannelPicker } from "../channels/ChannelPicker";
 import { editPath, MAX_EDIT_TOGETHER } from "../../api/edit";
 import { fmtClock } from "../dub/editor/CutPane";
 import { PageEmpty, PageLoading } from "../PageState";
-import { PromptBox } from "../cut/PromptBox";
-import { newRow, PartsTable, planParts, rowsFrom, type PlanRow } from "../cut/PartsTable";
+import { AiPickFields, aiLabel, aiRequest, cleanMin, CUSTOM, loadAiPick, saveAiPick, type AiPick } from "../cut/AiPick";
+import { newRow, planParts, rowsFrom, type PlanRow } from "../cut/PartsTable";
+import { PartsEditor, type TextState } from "../cut/PartsEditor";
 import { clockText } from "../cut/MinSec";
 import { toast } from "../../store/toast";
 import "../dub.css";
@@ -31,47 +32,21 @@ import { takeHandoff } from "../sources/handoff";
 import { VideoToolsTabs } from "../VideoToolsTabs";
 
 const MAX_LINKS = 10;
-const FORM_KEY = "flowboard.cut.form";
 const WORKING = ["queued", "running", "rendering"];
-const MAX_PARTS_CHOICES = [0, 3, 5, 8, 10, 15, 20, 30];
 const DEFAULT_LANGS = ["Việt", "Tây Ban Nha", "Anh"];
 const errMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-interface FormPrefs { how: CutHow; lenKey: string; maxParts: number; review: boolean; promptId: string; titleLang: string; customMin: number }
-/** "Tuỳ chỉnh": the length of one part typed in minutes (0,5–20) */
-const CUSTOM = "custom";
-const cleanMin = (v: unknown) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(20, Math.max(0.5, Math.round(n * 10) / 10)) : 2; };
-const minLabel = (m: number) => `${String(m).replace(".", ",")} phút`;
 function copyText(text: string, ok: string) {
   void navigator.clipboard.writeText(text).then(() => toast.success(ok)).catch(() => toast.error("Không copy được — bôi đen rồi Ctrl+C."));
 }
 
-function loadForm(): FormPrefs {
-  const def: FormPrefs = { how: "ai", lenKey: "30-60", maxParts: 0, review: false, promptId: "", titleLang: "", customMin: 2 };
-  try {
-    const raw = JSON.parse(window.localStorage.getItem(FORM_KEY) || "{}") as Partial<FormPrefs>;
-    return {
-      // "Chia đều" left the form (10/11): a form saved with it opens on "Tự cắt", which took its place
-      how: raw.how === "prompt" || raw.how === "manual" ? raw.how : raw.how === "even" ? "manual" : "ai",
-      lenKey: raw.lenKey === CUSTOM || LENGTHS.some((l) => l.key === raw.lenKey) ? raw.lenKey! : def.lenKey,
-      customMin: cleanMin(raw.customMin),
-      maxParts: MAX_PARTS_CHOICES.includes(Number(raw.maxParts)) ? Number(raw.maxParts) : 0,
-      review: !!raw.review,
-      promptId: typeof raw.promptId === "string" ? raw.promptId : "",
-      titleLang: typeof raw.titleLang === "string" ? raw.titleLang.slice(0, 30) : "",
-    };
-  } catch {
-    return def;
-  }
-}
-
 interface UpFile { key: string; name: string; media_id?: string; busy: boolean; error?: string }
 
-/** "✨ Gợi ý lại" (after the video is heard): the AI, a request, or spread evenly — "Tự cắt" is the table itself */
-const SUGGEST_HOWS: { key: CutHow; icon: string; label: string }[] = [
-  { key: "ai", icon: "✨", label: "AI tự chọn đoạn hay" },
-  { key: "prompt", icon: "✍️", label: "Theo yêu cầu của bạn" },
-  { key: "even", icon: "⇔", label: "Chia đều theo độ dài" },
+const MODE_KEY = "flowboard.cut.mode";
+/** "✨ AI phân tích": download + hear + the AI picks the parts at once · "✂️ Tự cắt": download only, the seller's parts */
+type StartMode = "ai" | "self";
+const START_MODES: { key: StartMode; label: string; hint: string }[] = [
+  { key: "ai", label: "✨ AI phân tích", hint: "Tool tải video, nghe lời rồi AI chọn sẵn các đoạn — bạn xem, sửa rồi bấm Cắt." },
+  { key: "self", label: "✂️ Tự cắt", hint: "Tool chỉ tải video về. Bạn dán danh sách đoạn hoặc gõ giờ trên thẻ của video — nhập được ngay khi đang tải." },
 ];
 
 function hostOf(url: string | null): string {
@@ -104,6 +79,15 @@ export function CutPage() {
   const [looks, setLooks] = useState<DecorPreset[]>([]);
   const [lookId, setLookId] = useState<number | null>(null);
   const [starting, setStarting] = useState(false);
+  const [mode, setModeState] = useState<StartMode>(() => {
+    try { return window.localStorage.getItem(MODE_KEY) === "now" || window.localStorage.getItem(MODE_KEY) === "self" ? "self" : "ai"; } catch { return "ai"; }
+  });
+  const setMode = (m: StartMode) => {
+    setModeState(m);
+    try { window.localStorage.setItem(MODE_KEY, m); } catch { /* private window */ }
+  };
+  // how the AI picks the parts of the videos sent to "✨ AI phân tích" (the choice used last time; changed on a card too)
+  const [ai, setAi] = useState<AiPick>(() => loadAiPick());
   // videos ticked on any card of the page (their editing jobs): "✏️ Chỉnh N video" opens them all side by side
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const pickParts = (ids: string[], on: boolean) => setPicked((cur) => {
@@ -119,7 +103,11 @@ export function CutPage() {
     void getCutStatus().then(setStatus).catch(() => setStatus({ whisper: false, whisper_reason: "", remotion: false, max_minutes: 60,
       max_links: MAX_LINKS, max_parts: 30, prompt_max: 4000, default_min: 30, default_max: 60 }));
     void listLookPresets().then(setLooks).catch(() => setLooks([]));
-    void listCutPrompts().then(setPrompts).catch(() => undefined);
+    // the saved prompts arrive after the page opens: the one used last time fills an empty request
+    void listCutPrompts().then((list) => {
+      setPrompts(list);
+      setAi((cur) => (cur.prompt ? cur : { ...cur, ...(({ prompt, promptId }) => ({ prompt, promptId }))(loadAiPick(list)) }));
+    }).catch(() => undefined);
     void getDefaultLook().then((d) => setLookId(d.id)).catch(() => undefined);
   }, []);
   function refresh() {
@@ -234,16 +222,23 @@ export function CutPage() {
     setLinks(h.links.length && room ? h.links.slice(0, room) : [""]);
   }, []);
 
-  /** "🔍 Phân tích": download + hear every video; each one then waits on its card for its parts (typed or the AI's). */
+  /** "✨ AI phân tích": download + hear, then the AI picks the parts (the card waits for review, nothing is cut yet).
+   *  "✂️ Tự cắt": download only; the card takes the seller's parts at once. */
   async function start() {
     if (!count || starting) return;
+    if (mode === "ai" && ai.how === "prompt" && !ai.prompt.trim()) { toast.warning("Gõ yêu cầu cắt (hoặc chọn một prompt đã lưu) trước."); return; }
     setStarting(true);
+    const media = readyFiles.map((f) => ({ media_id: f.media_id!, name: f.name }));
     try {
-      const r = await startCut({ links: cleanLinks, media: readyFiles.map((f) => ({ media_id: f.media_id!, name: f.name })), how: "manual", prompt: "",
-                                 min_s: 30, max_s: 60, max_parts: 0, review: true, channel_id: channelId, analyze: true, look_preset_id: lookId });
-      toast.success(r.sessions.length > 1
-        ? `Đang tải ${r.sessions.length} video — video nào tải xong trước thì chọn đoạn cắt cho video đó trước, không phải chờ nghe lời.`
-        : "Đang tải video — tải xong là chọn đoạn cắt được ngay trên thẻ của nó, không phải chờ nghe lời.");
+      const r = mode === "self"
+        ? await startCut({ links: cleanLinks, media, how: "manual", prompt: "", min_s: 30, max_s: 60, max_parts: 0, review: true,
+                           channel_id: channelId, analyze: true, quick: true, look_preset_id: lookId })
+        : await startCut({ links: cleanLinks, media, ...aiRequest(ai), review: true, channel_id: channelId, look_preset_id: lookId });
+      if (mode === "ai") saveAiPick(ai);
+      const n = r.sessions.length;
+      toast.success(mode === "self"
+        ? `Đang tải ${n > 1 ? `${n} video` : "video"} về — dán / gõ các đoạn trên thẻ của ${n > 1 ? "từng video" : "video"} ngay bây giờ, tải xong là bấm Cắt.`
+        : `Đang phân tích ${n > 1 ? `${n} video (lần lượt)` : "video"} — AI chọn xong thì các đoạn hiện trên thẻ để bạn xem lại rồi bấm Cắt.`);
       setLinks([""]);
       setFiles([]);
       announceRunning();
@@ -281,24 +276,20 @@ export function CutPage() {
       <div className="qt-home ct">
         <div className="ct__grid">
           <div className="ct__left">
-            <section className="qt-card">
-              <div className="qt-card__eyebrow">1 · Video cần cắt</div>
-              <h3 className="qt-card__title">Link hoặc file</h3>
-              <p className="qt-card__hint">
-                TikTok, Douyin, YouTube, Facebook, Instagram, X — video dài tối đa {status.max_minutes} phút. Không lồng tiếng: video giữ
-                nguyên tiếng gốc. Muốn lồng tiếng thì làm sau ở bước 🎙.
-              </p>
+            <section className="qt-card ct-add">
+              <h3 className="qt-card__title">Thêm video để cắt</h3>
+              <p className="ct-add__hint">TikTok, Douyin, YouTube, Facebook, Instagram, X · tối đa {status.max_minutes} phút · giữ nguyên tiếng gốc</p>
               {status.slow_reason && <p className="qt-nogpu">🐢 {status.slow_reason}</p>}
               <div className="ct__links">
                 {links.map((l, i) => (
                   <div key={i} className="ct__linkrow">
                     <input ref={(el) => { linkInputs.current[i] = el; }} className="qt-input" value={l} placeholder="Dán link video (dán nhiều link một lúc cũng được)"
-                           onChange={(e) => setLinkAt(i, e.target.value)}
+                           aria-label={`Link video ${i + 1}`} onChange={(e) => setLinkAt(i, e.target.value)}
                            onKeyDown={(e) => {
                              if (e.key === "Enter") { e.preventDefault(); addLinkRow(i); }
                              if (e.key === "Backspace" && !l && links.length > 1) { e.preventDefault(); removeLinkRow(i); window.setTimeout(() => linkInputs.current[Math.max(0, i - 1)]?.focus(), 0); }
                            }} />
-                    {(links.length > 1 || l) && <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" title="Bỏ link này" onClick={() => removeLinkRow(i)}>×</button>}
+                    {(links.length > 1 || l) && <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" aria-label={`Bỏ link ${i + 1}`} title="Bỏ link này" onClick={() => removeLinkRow(i)}>×</button>}
                   </div>
                 ))}
               </div>
@@ -313,37 +304,46 @@ export function CutPage() {
                     <li key={f.key}>
                       <span className="ct__fname">🎬 {f.name}</span>
                       <small className={f.error ? "ct__err" : ""}>{f.busy ? "đang tải lên…" : f.error ? f.error : "sẵn sàng"}</small>
-                      <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" onClick={() => setFiles((fs) => fs.filter((x) => x.key !== f.key))}>×</button>
+                      <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" aria-label={`Bỏ ${f.name}`} onClick={() => setFiles((fs) => fs.filter((x) => x.key !== f.key))}>×</button>
                     </li>
                   ))}
                 </ul>
               )}
-            </section>
 
-            <section className="qt-card">
-              <div className="qt-card__eyebrow">2 · Phân tích</div>
-              <p className="qt-card__hint">Tool tải video về; <b>tải xong là thẻ của video đó (bên phải) hiện bảng chọn đoạn ngay</b> — tự nhập
-                đoạn rồi cắt luôn được. Lời trong video được nghe ngầm phía sau (chỉ cần cho “AI chọn đoạn” và phụ đề), không chặn bạn.</p>
-              {looks.length > 0 && (
-                <label className="qt-field">
-                  <span>Template cho các video cắt ra <small className="qt-card__hint">(khung 9:16, nền, logo / nhân vật, vùng mờ… đã lưu bằng nút ★ Template trong trình chỉnh sửa)</small></span>
-                  <select className="qt-input" value={lookId ?? ""} onChange={(e) => setLookId(e.target.value ? Number(e.target.value) : null)}>
-                    <option value="">— Không dùng template, để video thô —</option>
-                    {looks.map((p) => <option key={p.id} value={p.id}>{p.favorite ? "★ " : ""}{p.name}{p.uses ? ` · dùng ${p.uses} lần` : ""}</option>)}
-                  </select>
-                  {lookId !== null && <small className="qt-card__hint">Cắt xong mỗi video được áp template này và xuất luôn — mở ✏️ Chỉnh nếu muốn sửa thêm.</small>}
-                </label>
+              <div className="ct-mode" role="radiogroup" aria-label="Chọn đoạn bằng">
+                {START_MODES.map((m) => (
+                  <label key={m.key} className={`ct-mode__opt${mode === m.key ? " is-on" : ""}`}>
+                    <input type="radio" name="ct-start-mode" checked={mode === m.key} onChange={() => setMode(m.key)} />
+                    {m.label}
+                  </label>
+                ))}
+              </div>
+              <p className="ct-mode__hint">{START_MODES.find((m) => m.key === mode)?.hint}</p>
+              {mode === "ai" && (
+                <details className="ct-fold">
+                  <summary>Cách AI chọn <small>{aiLabel(ai, prompts)}</small></summary>
+                  <AiPickFields value={ai} onChange={setAi} prompts={prompts} onPrompts={setPrompts} langs={status.title_langs ?? DEFAULT_LANGS}
+                                promptMax={status.prompt_max} compact />
+                </details>
               )}
-              <ChannelPicker value={channelId} onChange={setChannelId} label="Lưu clip vào kênh" />
+              <details className="ct-fold">
+                <summary>Template & kênh <small>{[looks.find((p) => p.id === lookId)?.name ?? "không template", channelId ? "có gắn kênh" : ""].filter(Boolean).join(" · ")}</small></summary>
+                {looks.length > 0 && (
+                  <label className="qt-field">
+                    <span>Template cho các video cắt ra</span>
+                    <select className="qt-input" value={lookId ?? ""} onChange={(e) => setLookId(e.target.value ? Number(e.target.value) : null)}>
+                      <option value="">— Không dùng template, để video thô —</option>
+                      {looks.map((p) => <option key={p.id} value={p.id}>{p.favorite ? "★ " : ""}{p.name}{p.uses ? ` · dùng ${p.uses} lần` : ""}</option>)}
+                    </select>
+                    <small className="qt-card__hint">Khung 9:16, nền, logo, vùng mờ… lưu bằng nút ★ Template trong trình chỉnh sửa. Cắt xong mỗi video được áp template này và xuất luôn.</small>
+                  </label>
+                )}
+                <ChannelPicker value={channelId} onChange={setChannelId} label="Lưu clip vào kênh" />
+              </details>
               <button type="button" className="qt-btn qt-btn--accent qt-btn--big ct__go"
                       disabled={!count || starting || files.some((f) => f.busy)} onClick={() => void start()}>
-                {starting ? "Đang gửi…" : count ? `🔍 Phân tích ${count} video` : "🔍 Phân tích video"}
+                {starting ? "Đang gửi…" : mode === "self" ? `✂️ Tự cắt ${count ? `${count} ` : ""}video` : `✨ Phân tích ${count ? `${count} ` : ""}video`}
               </button>
-              <ol className="ct__steps">
-                <li><b>Phân tích</b> — dán một hay nhiều link, tool tải về lần lượt.</li>
-                <li><b>Chọn đoạn</b> — trên thẻ từng video: tự nhập phút / giây, hoặc bấm cho AI điền rồi sửa.</li>
-                <li><b>Cắt</b> — mỗi đoạn thành một clip trong <b>Clip của tôi</b>: chỉnh, tải, đăng, lồng tiếng.</li>
-              </ol>
             </section>
           </div>
 
@@ -372,14 +372,13 @@ export function CutPage() {
             </div>
             {!sessions.length ? (
               <PageEmpty icon="✂️" title="Chưa cắt video nào" compact>
-                Dán link video dài bên trái rồi bấm 🔍 Phân tích — video hiện ở đây để chọn đoạn cắt.
+                Dán link bên trái, chọn ✨ AI phân tích hoặc ✂️ Tự cắt rồi bấm nút — video hiện ở đây để xem và chọn đoạn cắt.
               </PageEmpty>
             ) : sessions.map((s) => (
               <SessionCard key={s.id} s={s} picked={picked} onPick={pickParts} focused={s.id === focusSession || (!focusSession && s.run_id === focusRun)}
                            cardRef={(el) => { cardRefs.current[s.id] = el; }} onChanged={refresh}
                            prompts={prompts} onPrompts={setPrompts} langs={status.title_langs ?? DEFAULT_LANGS} promptMax={status.prompt_max}
                            canHear={status.whisper}
-                           waiting={sessions.filter((x) => x.id !== s.id && x.status === "review" && !x.rows.length && !x.parts.length)}
                            onEdit={(part, only) => openEditor(part, s, only)}
                            onDub={(boardIds) => navigate(`/tools/dub?clips=${boardIds.join(",")}`)} />
             ))}
@@ -390,14 +389,12 @@ export function CutPage() {
   );
 }
 
-function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, onDub, prompts, onPrompts, langs, promptMax, waiting, canHear }: {
+function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, onDub, prompts, onPrompts, langs, promptMax, canHear }: {
   /** the videos ticked on the page (editing job ids) — shared by every card, so a pick can span several */
   picked: Set<string>;
   onPick: (jobIds: string[], on: boolean) => void;
   /** this machine can hear the words (Whisper) */
   canHear: boolean;
-  /** the other analysed videos still waiting for their parts ("AI chọn đoạn cho cả N video") */
-  waiting: CutSession[];
   prompts: CutPrompt[];
   onPrompts: (list: CutPrompt[]) => void;
   langs: string[];
@@ -411,14 +408,17 @@ function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, o
 }) {
   const [editingRows, setEditingRows] = useState(false);
   const busy = isBusy(s);
-  const showRows = s.status === "review" || editingRows;
   const parts = s.parts;
+  // "✂️ Cắt luôn": the parts are typed / pasted from the start — also while the video downloads
+  const quick = !!s.quick;
+  const showRows = s.status === "review" || editingRows || (quick && !parts.length && s.status !== "done" && s.status !== "cutting");
   const pickedParts = parts.filter((p) => picked.has(p.job_id));
   const toggle = (p: CutPartView) => onPick([p.job_id], !picked.has(p.job_id));
   const allPicked = parts.length > 0 && pickedParts.length === parts.length;
   const planning = s.status === "review" && !s.rows.length && !parts.length;
   const hearing = isHearing(s);
-  const howLabel = planning ? "đã tải xong — chờ chọn đoạn" : !s.prepared && s.ask ? "" : s.how === "prompt" ? `theo yêu cầu “${s.prompt.slice(0, 60)}${s.prompt.length > 60 ? "…" : ""}”`
+  const howLabel = quick ? (planning ? "tự cắt — đã tải xong, chờ nhập đoạn" : "tự cắt")
+    : planning ? "đã tải xong — chờ chọn đoạn" : !s.prepared && s.ask ? "" : s.how === "prompt" ? `theo yêu cầu “${s.prompt.slice(0, 60)}${s.prompt.length > 60 ? "…" : ""}”`
     : s.how === "manual" ? "tự cắt" : s.how === "even" ? "chia đều" : "AI tự chọn";
 
   async function act(fn: () => Promise<unknown>, ok?: string) {
@@ -436,8 +436,8 @@ function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, o
           <strong title={s.url ?? s.title}>{sessionName(s)}</strong>
           <small>
             {[s.url ? hostOf(s.url) : "file tải lên", s.duration_s ? fmtClock(s.duration_s) : "", s.language ? `tiếng ${s.language}` : "",
-              s.prepared ? (s.lines ? `${s.lines} câu` : s.heard ? "không có lời" : hearing ? "đang nghe lời" : "chưa nghe lời") : "", howLabel,
-              s.how === "prompt" || s.how === "manual" ? "" : s.min_s === s.max_s ? `mỗi đoạn ${minLabel(Math.round(s.min_s / 6) / 10)}` : `${s.min_s}–${s.max_s} giây`].filter(Boolean).join(" · ")}
+              s.prepared ? (s.lines ? `${s.lines} câu` : s.heard ? "không có lời" : hearing ? "đang nghe lời" : quick ? "" : "chưa nghe lời") : "", howLabel,
+              s.how === "prompt" || s.how === "manual" ? "" : s.min_s === s.max_s ? `mỗi đoạn ${String(Math.round(s.min_s / 6) / 10).replace(".", ",")} phút` : `${s.min_s}–${s.max_s} giây`].filter(Boolean).join(" · ")}
           </small>
         </div>
         <div className="ct-s__acts">
@@ -466,7 +466,7 @@ function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, o
                       onStop={() => hearCut(s.id, false).then(onChanged, (e) => { toast.error(errMessage(e)); throw e; })} />
         </div>
       )}
-      {s.prepared && !busy && !hearing && !s.heard && canHear && (
+      {s.prepared && !busy && !hearing && !s.heard && canHear && !quick && (
         <p className="ct-hear ct-hear--idle">
           <span>{s.hear === "error" ? `⚠ Nghe lời lỗi: ${s.hear_error || "không rõ"}` : "Video này chưa được nghe lời — cần cho “AI chọn đoạn” và phụ đề (cắt tay thì không cần)."}</span>
           <button type="button" className="qt-btn qt-btn--small" onClick={() => void act(() => hearCut(s.id, true), "Đang nghe lời ở phía sau — bạn cứ làm tiếp.")}>
@@ -474,7 +474,7 @@ function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, o
           </button>
         </p>
       )}
-      {s.note && !busy && <p className="ct-s__note">💡 {s.note}</p>}
+      {s.note && !busy && !showRows && <p className="ct-s__note">💡 {s.note}</p>}
       {s.name && !busy && !showRows && (
         <p className="ct-s__name">
           <span>🏷 Tiêu đề video: <strong>{s.name}</strong></span>
@@ -485,8 +485,8 @@ function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, o
           )}
         </p>
       )}
-      {showRows && s.prepared && (
-        <RowsEditor s={s} prompts={prompts} onPrompts={onPrompts} langs={langs} promptMax={promptMax} waiting={waiting} onChanged={onChanged} initial={s.status === "done" && s.parts.length ? s.parts.map((p) => ({ start: p.start, end: p.end, title: p.title, ...(p.subtitle ? { subtitle: p.subtitle } : {}) })) : s.rows}
+      {showRows && (s.prepared || quick) && (
+        <RowsEditor s={s} prompts={prompts} onPrompts={onPrompts} langs={langs} promptMax={promptMax} onChanged={onChanged} initial={s.status === "done" && s.parts.length ? s.parts.map((p) => ({ start: p.start, end: p.end, title: p.title, ...(p.subtitle ? { subtitle: p.subtitle } : {}) })) : s.rows}
                     onCancel={s.status === "done" ? () => setEditingRows(false) : undefined}
                     onDone={() => { setEditingRows(false); onChanged(); }} />
       )}
@@ -540,7 +540,11 @@ function PartCard({ p, picked, onPick, onEdit, onDub }: {
       </button>
       <label className="ct-part__pick" title="Chọn video này"><input type="checkbox" checked={picked} onChange={onPick} /></label>
       <div className="ct-part__body">
-        <strong title={name}>{p.index}. {name}</strong>
+        {p.board_id ? (
+          <button type="button" className="ct-part__name" title={`${name} — mở clip (đăng, lên lịch, viết bài)`} onClick={() => navigate(`/clips/${p.board_id}/export`)}>
+            {p.index}. {name}
+          </button>
+        ) : <strong title={name}>{p.index}. {name}</strong>}
         {p.subtitle && <em className="ct-part__sub" title={p.subtitle}>{p.subtitle}</em>}
         <small>
           {fmtClock(p.start)}–{fmtClock(p.end)} · {p.edited ? "✓ đã chỉnh" : "chưa chỉnh"}
@@ -552,27 +556,23 @@ function PartCard({ p, picked, onPick, onEdit, onDub }: {
         <SaveButton className="qt-btn qt-btn--small" label="⬇" title="Lưu video này vào thư mục lưu video"
                     ids={p.board_id ? [p.board_id] : []}
                     media={p.board_id ? [] : [{ media_id: p.media_id, name }]} />
-        <button type="button" className="qt-btn qt-btn--small" disabled={!p.board_id} onClick={onDub} title="Lồng tiếng video này">🎙</button>
-        {p.board_id && <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" onClick={() => navigate(`/clips/${p.board_id}/export`)} title="Mở clip (đăng, lên lịch, viết bài)">Clip →</button>}
+        <button type="button" className="qt-btn qt-btn--small" disabled={!p.board_id} onClick={onDub} title="Lồng tiếng video này" aria-label={`Lồng tiếng ${name}`}>🎙</button>
       </div>
     </div>
   );
 }
 
 /**
- * The parts of one analysed video — typed by the seller (minutes + seconds, a name, an optional second line) or filled
- * in by the AI and then changed — with the source to watch each one. Shown as soon as the video is analysed (its length
- * is known, so nothing can be typed past its end), before cutting, and again for "✂️ Sửa chỗ cắt".
+ * The parts of one video before cutting: the source to watch, the parts (▦ Bảng ⇄ ✍️ Văn bản, one list) and ✂️ Cắt.
+ * A video sent to "✨ AI phân tích" comes with the AI's parts; "✨ Gợi ý lại" (folded) asks again another way. A
+ * "✂️ Tự cắt" video has no AI: the parts are typed / pasted — also while it downloads. Shown again for "✂️ Sửa chỗ cắt".
  */
-function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, promptMax, waiting, onChanged }: {
+function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, promptMax, onChanged }: {
   s: CutSession; initial: DubCutRow[]; onCancel?: () => void; onDone: () => void;
-  prompts: CutPrompt[]; onPrompts: (list: CutPrompt[]) => void; langs: string[]; promptMax: number;
-  /** the other analysed videos with no parts yet */
-  waiting: CutSession[]; onChanged: () => void;
+  prompts: CutPrompt[]; onPrompts: (list: CutPrompt[]) => void; langs: string[]; promptMax: number; onChanged: () => void;
 }) {
-  const prefs = useMemo(loadForm, []);
-  // just analysed: nothing chosen yet → the options used last time
-  const fresh = !initial.length && !s.prompt;
+  // "✂️ Tự cắt": no AI here, and the parts can be typed while the video still downloads
+  const quick = !!s.quick;
   const [rows, setRowsState] = useState<PlanRow[]>(() => (initial.length ? rowsFrom(initial) : [newRow(0)]));
   // rows the seller changed are never replaced by a poll; rows straight from the agent follow it
   const touched = useRef(false);
@@ -580,18 +580,20 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
   const setRows = (next: PlanRow[]) => { touched.current = true; setRowsState(next); };
   const [fromAi, setFromAi] = useState(initial.length > 0 && s.by !== "manual");
   const [tried, setTried] = useState(false);
-  const lastPrompt = prompts.find((p) => p.id === prefs.promptId) ?? (prompts.length === 1 ? prompts[0] : undefined);
-  const [how, setHow] = useState<CutHow>(fresh ? (prefs.how === "prompt" ? "prompt" : "ai") : s.how === "manual" ? "ai" : s.how);
-  const [prompt, setPrompt] = useState(fresh ? lastPrompt?.text ?? "" : s.prompt);
-  const [promptId, setPromptId] = useState(() => (fresh ? lastPrompt?.id ?? "" : prompts.find((p) => p.text.trim() === s.prompt.trim())?.id ?? ""));
-  const [titleLang, setTitleLang] = useState(fresh ? prefs.titleLang : s.title_lang ?? "");
+  // the AI's choice: the one this video was picked with, or (nothing picked yet) the one used last time
+  const [ai, setAi] = useState<AiPick>(() => {
+    if (!s.prompt && (s.how === "manual" || !initial.length)) return loadAiPick(prompts);
+    const custom = s.min_s === s.max_s;
+    return { how: s.how === "prompt" || s.how === "even" ? s.how : "ai", prompt: s.prompt,
+             promptId: prompts.find((p) => p.text.trim() === s.prompt.trim())?.id ?? "", titleLang: s.title_lang ?? "",
+             lenKey: custom ? CUSTOM : LENGTHS.find((l) => l.min === s.min_s && l.max === s.max_s)?.key ?? "30-60",
+             customMin: String(custom ? cleanMin(s.min_s / 60) : 2), maxParts: s.max_parts };
+  });
   const [name, setName] = useState(s.name ?? "");
-  const [lenKey, setLenKey] = useState(() => (fresh ? prefs.lenKey : s.min_s === s.max_s ? CUSTOM : LENGTHS.find((l) => l.min === s.min_s && l.max === s.max_s)?.key ?? "30-60"));
-  // "Tuỳ chỉnh": minutes typed by the seller (kept as text while typing)
-  const [customMin, setCustomMin] = useState(() => String(!fresh && s.min_s === s.max_s ? cleanMin(s.min_s / 60) : prefs.customMin));
-  const custom = lenKey === CUSTOM;
-  const [maxParts, setMaxParts] = useState(fresh ? prefs.maxParts : s.max_parts);
   const [busy, setBusy] = useState<"" | "suggest" | "cut">("");
+  // the "✍️ Văn bản" tab has a line that does not read: nothing is cut until it does
+  const [textState, setTextState] = useState<TextState>("");
+  const textBad = textState !== "";
   const [note, setNote] = useState(s.note);
   // "Tốc độ" and "Sáng / tối": previewed on the source right here, put on every part when cut (and exported so)
   const [rate, setRate] = useState(() => normSpeed(s.speed ?? 1));
@@ -604,15 +606,16 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
   useEffect(() => { setGain(video.current, vol); }, [vol]);  // above 100 % goes through Web Audio
   const stopAt = useRef<number | null>(null);
   const dur = s.duration_s;
-  const len = custom ? { min: cleanMin(customMin) * 60, max: cleanMin(customMin) * 60 } : LENGTHS.find((l) => l.key === lenKey) ?? LENGTHS[1];
   const plan = planParts(rows, dur);
   const total = plan.parts.reduce((n, p) => n + (p.end - p.start), 0);
+  // nothing picked yet: the AI panel opens by itself
+  const noParts = !rows.some((r) => r.title.trim() || r.end !== null);
 
-  // the prompts arrive after the page opens: the one used last time goes into an empty box
+  // the prompts arrive after the page opens: the one used last time goes into an empty request
   useEffect(() => {
-    if (fresh && !prompt && lastPrompt) { setPrompt(lastPrompt.text); setPromptId(lastPrompt.id); }
-  }, [lastPrompt?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  // the AI filled this video's parts from another card ("cho cả N video"): show them, unless the seller typed here
+    if (!ai.prompt && prompts.length) setAi((cur) => (cur.prompt ? cur : { ...cur, ...(({ prompt, promptId }) => ({ prompt, promptId }))(loadAiPick(prompts)) }));
+  }, [prompts.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the AI's parts arrived (the analysis finished while the card was open): show them, unless the seller typed here
   useEffect(() => {
     const key = JSON.stringify(initial);
     if (key === adopted.current) return;
@@ -628,16 +631,14 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
     void v.play().catch(() => undefined);
   }
 
-  /** The AI (or an even split) fills the table — for this video, or for every analysed video still waiting too. */
-  async function suggest(all: boolean) {
-    if (how === "prompt" && !prompt.trim()) { toast.warning("Gõ yêu cầu cắt trước (hoặc chọn một prompt đã lưu)."); return; }
-    if (touched.current && rows.some((r) => r.title.trim() || r.end !== null)
-        && !await askConfirm("Các đoạn đang có trong bảng sẽ được thay bằng gợi ý mới. Tiếp tục?")) return;
-    try { window.localStorage.setItem(FORM_KEY, JSON.stringify({ ...prefs, how, lenKey, maxParts, promptId, titleLang, customMin: cleanMin(customMin) })); } catch { /* private mode */ }
-    const body = { how, prompt, min_s: len.min, max_s: len.max, max_parts: how === "prompt" || custom ? 0 : maxParts, title_lang: how === "even" ? "" : titleLang };
+  /** The AI (or an even split) fills the parts again, another way. */
+  async function suggest() {
+    if (ai.how === "prompt" && !ai.prompt.trim()) { toast.warning("Gõ yêu cầu cắt trước (hoặc chọn một prompt đã lưu)."); return; }
+    if (touched.current && !noParts && !await askConfirm("Các đoạn đang có sẽ được thay bằng gợi ý mới. Tiếp tục?")) return;
+    saveAiPick(ai);
     setBusy("suggest");
     try {
-      const r = await suggestCut(s.id, body);
+      const r = await suggestCut(s.id, aiRequest(ai));
       touched.current = false;
       adopted.current = JSON.stringify(r.rows);
       setRowsState(rowsFrom(r.rows));
@@ -645,13 +646,7 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
       setTried(false);
       setNote(r.note);
       setName(r.name ?? "");
-      let others = 0;
-      if (all) {
-        for (const o of waiting) {
-          try { await suggestCut(o.id, body); others++; } catch (e) { toast.error(`${sessionName(o)}: ${errMessage(e)}`); }
-        }
-      }
-      toast.success(`${r.by === "ai" ? "AI gợi ý" : "Chia được"} ${r.rows.length} đoạn${others ? ` (và đã gợi ý cho ${others} video khác)` : ""} — xem lại, sửa nếu cần rồi bấm Cắt.`);
+      toast.success(`${r.by === "ai" ? "AI gợi ý" : "Chia được"} ${r.rows.length} đoạn — xem lại, sửa nếu cần rồi bấm Cắt.`);
     } catch (e) {
       toast.error(errMessage(e));
     } finally {
@@ -660,6 +655,8 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
     }
   }
   async function cut() {
+    if (textBad) { toast.warning(textState === "empty" ? "Chưa có đoạn nào — dán / gõ các đoạn ở tab Văn bản." : "Tab Văn bản còn dòng sai định dạng — sửa xong mới cắt được."); return; }
+    if (!s.prepared) { toast.info("Video đang tải về — tải xong là bấm Cắt được."); return; }
     setTried(true);
     if (plan.problems.length) {
       toast.warning(plan.problems.slice(0, 3).join(" · ") + (plan.problems.length > 3 ? ` · và ${plan.problems.length - 3} lỗi khác` : ""));
@@ -686,97 +683,72 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
   return (
     <div className="ct-rows">
       <div className="ct-rows__top">
-        {s.source_url && (
-          <div className="ct-rows__watch">
-            <video ref={video} className="ct-rows__video" src={s.source_url} controls playsInline preload="metadata"
-                   style={Math.abs(bright - 1) >= 0.005 ? { filter: `brightness(${bright})` } : undefined}
-                   onLoadedMetadata={(e) => { e.currentTarget.playbackRate = rate; setGain(e.currentTarget, vol); }}
-                   onPlay={(e) => { e.currentTarget.playbackRate = rate; setGain(e.currentTarget, vol); }}
-                   onTimeUpdate={(e) => { const t = e.currentTarget.currentTime; if (stopAt.current !== null && t >= stopAt.current) { e.currentTarget.pause(); stopAt.current = null; } }} />
-            {/* speed / volume / brightness are the editor's too: here they stay folded, for one setting on every part */}
-            <details className="ct-rows__out" open={outChanged || undefined}>
-              <summary>Tốc độ, âm lượng, sáng tối cho mọi đoạn cắt ra
-                {outChanged ? <small> · {[rate !== 1 ? speedLabel(rate) : "", vol !== 1 ? `âm lượng ${volumeLabel(vol)}` : "", Math.abs(bright - 1) >= 0.005 ? `sáng ${Math.round(bright * 100)}%` : ""].filter(Boolean).join(" · ")}</small>
-                  : <small> · như gốc</small>}
-              </summary>
-            <label className="ct-rows__bright" title="Tốc độ video: xem ở đây nhanh / chậm thế nào thì mọi đoạn cắt ra được XUẤT đúng tốc độ đó (hình và tiếng cùng đổi). 1× = như gốc; sửa tiếp được trong ✏️ Chỉnh">
-              <span>Tốc độ <small>{speedLabel(rate)}{rate !== 1 ? " · các đoạn cắt xuất ra theo tốc độ này" : " · như gốc"}</small></span>
-              <TickRange min={SPEED_MIN} max={SPEED_MAX} step={0.1} value={rate} every={0.1} marks={SPEED_MARKS} disabled={!!busy} onChange={(v) => setRate(normSpeed(v))} ariaLabel="Tốc độ video" />
-            </label>
-            <label className="ct-rows__bright" title="Âm lượng: mọi đoạn cắt ra được XUẤT to / nhỏ đúng mức này (0 = tắt tiếng, 100% = như gốc, 300% = to gấp ba). Nghe thử ở đây cũng to / nhỏ theo; sửa tiếp được trong ✏️ Chỉnh">
-              <span>Âm lượng <small>{volumeLabel(vol)}{vol !== 1 ? " · áp cho các đoạn cắt" : " · như gốc"}</small></span>
-              <TickRange min={0} max={VOLUME_MAX} step={0.05} value={vol} every={0.1} marks={VOLUME_MARKS} disabled={!!busy} onChange={(v) => setVol(normVolume(v))} ariaLabel="Âm lượng" />
-            </label>
-            <label className="ct-rows__bright" title="Làm sáng / tối video: mọi đoạn cắt ra đều theo mức này (sửa tiếp được trong ✏️ Chỉnh → Khung nền)">
-              <span>Sáng / tối <small>{Math.round(bright * 100)}%{Math.abs(bright - 1) >= 0.005 ? " · áp cho các đoạn cắt" : ""}</small></span>
-              <TickRange min={0.4} max={1.8} step={0.01} value={bright} every={0.1} marks={[1]} disabled={!!busy} onChange={setBright} ariaLabel="Sáng tối" />
-            </label>
-            </details>
-          </div>
+        {s.source_url ? (
+          <video ref={video} className="ct-rows__video" src={s.source_url} controls playsInline preload="metadata"
+                 style={Math.abs(bright - 1) >= 0.005 ? { filter: `brightness(${bright})` } : undefined}
+                 onLoadedMetadata={(e) => { e.currentTarget.playbackRate = rate; setGain(e.currentTarget, vol); }}
+                 onPlay={(e) => { e.currentTarget.playbackRate = rate; setGain(e.currentTarget, vol); }}
+                 onTimeUpdate={(e) => { const t = e.currentTarget.currentTime; if (stopAt.current !== null && t >= stopAt.current) { e.currentTarget.pause(); stopAt.current = null; } }} />
+        ) : (
+          <div className="ct-rows__video ct-rows__novideo" role="status">⏳ Video đang tải về…</div>
         )}
-        <div className="ct-rows__again">
-          <strong>{fromAi ? "✨ Gợi ý lại" : "✨ Để AI chọn đoạn (không bắt buộc)"}</strong>
-          {!fromAi && <small className="qt-card__hint">Tự nhập các đoạn ở bảng bên dưới — hoặc để AI điền sẵn rồi bạn sửa.{hearing
-            ? ` Tool đang nghe lời (${s.hear_progress ?? 0}%) — AI chọn theo nội dung được khi nghe xong; “Chia đều” thì dùng được ngay.`
-            : !s.lines ? " Video này chưa có lời nghe được nên AI chỉ chia đều theo độ dài." : ""}</small>}
-          <select className="qt-input" value={how} onChange={(e) => setHow(e.target.value as CutHow)} aria-label="AI chọn đoạn theo cách nào">
-            {SUGGEST_HOWS.map((h) => <option key={h.key} value={h.key}>{h.icon} {h.label}</option>)}
-          </select>
-          {how === "prompt" && (
-            <PromptBox compact prompts={prompts} onPrompts={onPrompts} pickedId={promptId} onPick={setPromptId} text={prompt} onText={setPrompt}
-                       lang={titleLang} onLang={setTitleLang} langs={langs} maxLength={promptMax} />
+        <div className="ct-rows__side">
+          {quick && (
+            <p className="ct-rows__tip">Dán danh sách vào tab <b>✍️ Văn bản</b> hoặc gõ giờ ở tab <b>▦ Bảng</b> — hai tab là một danh sách.
+              {s.prepared ? "" : " Nhập được ngay, tải xong là bấm Cắt."}</p>
           )}
-          <div className="ct-rows__opts" hidden={how === "prompt"}>
-            <select className="qt-input" value={lenKey} onChange={(e) => setLenKey(e.target.value)} aria-label="Mỗi đoạn dài">
-              {LENGTHS.map((l) => <option key={l.key} value={l.key}>{l.label}</option>)}
-              <option value={CUSTOM}>Tuỳ chỉnh — tự nhập số phút…</option>
-            </select>
-            {custom && (
-              <label className="ct-rows__custom" title="Mỗi đoạn dài đúng số phút này; đoạn cuối lấy hết phần còn lại của video">
-                <input className="qt-input" type="number" min={0.5} max={20} step={0.5} inputMode="decimal" value={customMin} aria-label="Số phút mỗi đoạn"
-                       onChange={(e) => setCustomMin(e.target.value)} onBlur={() => setCustomMin(String(cleanMin(customMin)))} />
-                <span>phút / đoạn{dur ? ` → ${Math.max(1, Math.ceil((dur - 3) / (cleanMin(customMin) * 60)))} đoạn, đoạn cuối lấy phần còn lại` : ""}</span>
-              </label>
-            )}
-            <select className="qt-input" value={maxParts} hidden={custom} onChange={(e) => setMaxParts(Number(e.target.value))} aria-label="Số đoạn tối đa">
-              {MAX_PARTS_CHOICES.map((n) => <option key={n} value={n}>{n ? `tối đa ${n}` : "số video: tự động"}</option>)}
-            </select>
-          </div>
-          <div className="ct-rows__aibtns">
-            <button type="button" className="qt-btn qt-btn--small" disabled={!!busy || (hearing && how !== "even")} onClick={() => void suggest(false)}
-                    title={hearing && how !== "even" ? "Chờ tool nghe xong lời trong video" : undefined}>
-              {busy === "suggest" ? "AI đang chọn…" : hearing && how !== "even" ? `⏳ Chờ nghe lời ${s.hear_progress ?? 0}%` : how === "even" ? "Điền vào bảng ↓" : fromAi ? "✨ Gợi ý lại" : "✨ AI chọn đoạn"}
-            </button>
-            {waiting.length > 0 && (
-              <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" disabled={!!busy || (hearing && how !== "even")} onClick={() => void suggest(true)}
-                      title="Dùng đúng cách này cho các video đã phân tích xong mà chưa có đoạn nào — rồi xem lại từng video và bấm Cắt">
-                ✨ …cho cả {waiting.length} video đang chờ
-              </button>
-            )}
-          </div>
-          {note && <p className="ct-s__note">💡 {note}</p>}
-          {name && (
+          {!quick && note && <p className="ct-s__note">💡 {note}</p>}
+          {!quick && name && (
             <p className="ct-s__name">
               <span>🏷 Tiêu đề video: <strong>{name}</strong></span>
               <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" disabled={!plan.parts.length}
-                      onClick={() => copyText(pipeText(name, plan.parts), "Đã copy Name + mốc giờ + tiêu đề từng đoạn.")}>📋 Copy cả dòng</button>
+                      onClick={() => copyText(pipeText(name, plan.parts), "Đã copy Name + mốc giờ + tiêu đề từng đoạn.")}>📋 Copy</button>
             </p>
           )}
+          {!quick && (
+            <details className="ct-fold ct-fold--ai" open={noParts || undefined}>
+              <summary>{fromAi ? "✨ Gợi ý lại" : "✨ Để AI chọn đoạn"} <small>{aiLabel(ai, prompts)}</small></summary>
+              {hearing && ai.how !== "even" && <small className="qt-card__hint">Tool đang nghe lời ({s.hear_progress ?? 0}%) — AI chọn được khi nghe xong.</small>}
+              <AiPickFields value={ai} onChange={setAi} prompts={prompts} onPrompts={onPrompts} langs={langs} promptMax={promptMax} duration={dur} compact />
+              <button type="button" className="qt-btn qt-btn--small ct-fold__go" disabled={!!busy || (hearing && ai.how !== "even")} onClick={() => void suggest()}>
+                {busy === "suggest" ? "AI đang chọn…" : hearing && ai.how !== "even" ? `⏳ Chờ nghe lời ${s.hear_progress ?? 0}%` : ai.how === "even" ? "⇔ Chia lại" : fromAi ? "✨ Gợi ý lại" : "✨ AI chọn đoạn"}
+              </button>
+            </details>
+          )}
+          {/* speed / volume / brightness for every part: folded (the editor has them too) */}
+          <details className="ct-fold" open={outChanged || undefined}>
+            <summary>Tốc độ · âm lượng · sáng tối
+              <small>{outChanged ? [rate !== 1 ? speedLabel(rate) : "", vol !== 1 ? `âm lượng ${volumeLabel(vol)}` : "", Math.abs(bright - 1) >= 0.005 ? `sáng ${Math.round(bright * 100)}%` : ""].filter(Boolean).join(" · ") : "như gốc"}</small>
+            </summary>
+            <label className="ct-rows__bright" title="Mọi đoạn cắt ra được XUẤT đúng tốc độ này (hình và tiếng cùng đổi); sửa tiếp được trong ✏️ Chỉnh">
+              <span>Tốc độ <small>{speedLabel(rate)}</small></span>
+              <TickRange min={SPEED_MIN} max={SPEED_MAX} step={0.1} value={rate} every={0.1} marks={SPEED_MARKS} disabled={!!busy} onChange={(v) => setRate(normSpeed(v))} ariaLabel="Tốc độ video" />
+            </label>
+            <label className="ct-rows__bright" title="Mọi đoạn cắt ra được XUẤT to / nhỏ đúng mức này (0 = tắt tiếng, 100% = như gốc)">
+              <span>Âm lượng <small>{volumeLabel(vol)}</small></span>
+              <TickRange min={0} max={VOLUME_MAX} step={0.05} value={vol} every={0.1} marks={VOLUME_MARKS} disabled={!!busy} onChange={(v) => setVol(normVolume(v))} ariaLabel="Âm lượng" />
+            </label>
+            <label className="ct-rows__bright" title="Mọi đoạn cắt ra đều theo mức sáng này (sửa tiếp được trong ✏️ Chỉnh → Khung nền)">
+              <span>Sáng / tối <small>{Math.round(bright * 100)}%</small></span>
+              <TickRange min={0.4} max={1.8} step={0.01} value={bright} every={0.1} marks={[1]} disabled={!!busy} onChange={setBright} ariaLabel="Sáng tối" />
+            </label>
+          </details>
         </div>
       </div>
-      <PartsTable rows={rows} onRows={setRows} duration={dur} disabled={!!busy} showAll={tried}
-                  now={s.source_url ? () => video.current?.currentTime ?? null : undefined} onPlay={s.source_url ? play : undefined} />
+      <PartsEditor rows={rows} onRows={setRows} duration={dur} disabled={!!busy} showAll={tried} defaultView={quick ? "text" : "table"} onTextState={setTextState}
+                   now={s.source_url ? () => video.current?.currentTime ?? null : undefined} onPlay={s.source_url ? play : undefined} />
       <div className="ct-rows__foot">
-        <span className="ct-rows__sum">
-          {plan.parts.length ? `${plan.parts.length} đoạn hợp lệ · tổng ${clockText(total)}${dur ? ` / video ${clockText(dur)}` : ""}` : dur ? `Video dài ${clockText(dur)}` : ""}
+        <span className="ct-rows__sum" role="status">
+          {textState === "empty" ? "Chưa có đoạn nào — dán danh sách hoặc gõ ở tab Bảng" : textBad ? "Tab Văn bản còn dòng chưa đúng định dạng — sửa xong mới cắt được"
+            : plan.parts.length ? `${plan.parts.length} đoạn · tổng ${clockText(total)}${dur ? ` / video ${clockText(dur)}` : ""}` : dur ? `Video dài ${clockText(dur)}` : ""}
         </span>
         <span className="ct-rows__sp" />
         {onCancel && <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" disabled={!!busy} onClick={onCancel}>Huỷ</button>}
-        <button type="button" className="qt-btn qt-btn--accent" disabled={!!busy} onClick={() => void cut()}>
-          {busy === "cut" ? "Đang gửi…" : `✂️ Cắt ${Math.max(1, plan.parts.length)} đoạn`}
+        <button type="button" className="qt-btn qt-btn--accent" disabled={!!busy || textBad || !s.prepared} onClick={() => void cut()}
+                title={textState === "empty" ? "Chưa có đoạn nào" : textBad ? "Sửa các dòng sai ở tab Văn bản trước" : !s.prepared ? "Chờ video tải xong" : undefined}>
+          {busy === "cut" ? "Đang gửi…" : !s.prepared ? "⏳ Đang tải video…" : `✂️ Cắt ${Math.max(1, plan.parts.length)} đoạn`}
         </button>
       </div>
     </div>
   );
 }
-
