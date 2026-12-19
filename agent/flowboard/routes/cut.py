@@ -73,6 +73,13 @@ class SuggestBody(BaseModel):
     max_parts: int = Field(default=0, ge=0, le=100)
 
 
+class ListBody(BaseModel):
+    #: the seller's parts written any way ("đoạn 1 từ 0:30 tới 1:45 tên Mở hộp…")
+    text: str = Field(max_length=video_cut.LIST_TEXT_MAX)
+    #: the video's length, seconds (0 = still downloading: "to the end" stays open)
+    duration_s: float = Field(default=0, ge=0, le=24 * 3600)
+
+
 class CutBody(BaseModel):
     rows: list[Row] = Field(max_length=100)
     #: "manual" = the seller typed these rows
@@ -169,6 +176,15 @@ async def suggest(session_id: str, body: SuggestBody) -> dict[str, Any]:
     try:
         return await video_cut.suggest_again(s, how=body.how, prompt=body.prompt, min_s=body.min_s, max_s=body.max_s,
                                              max_parts=body.max_parts, title_lang=body.title_lang)
+    except video_cut.CutError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/format-list")
+async def format_list(body: ListBody) -> dict[str, Any]:
+    """"✨ AI viết lại" of the "✍️ Văn bản" tab: the seller's own words → the parts, exactly as said."""
+    try:
+        return await video_cut.format_list(body.text, body.duration_s)
     except video_cut.CutError as exc:
         raise HTTPException(400, str(exc))
 

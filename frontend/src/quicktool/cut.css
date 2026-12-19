@@ -55,6 +55,16 @@
 .ct-pe__ok { margin: 0 0 4px; color: #6ee7b7; }
 .ct-pe__hint { margin: 0; color: var(--muted); }
 .ct-pe__hint .qt-link { margin-left: 6px; }
+/* "✨ AI viết lại": free words → the list, exactly as said */
+.ct-pe__ai {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; padding: 8px 10px;
+  border: 1px solid rgba(255, 106, 43, 0.35); border-radius: 10px; background: rgba(255, 106, 43, 0.07); color: var(--text);
+}
+.ct-pe__ai > span { flex: 1 1 260px; min-width: 0; }
+.ct-pe__ai .qt-btn { flex: none; }
+.ct-pe__ainotes { margin: 0 0 6px; padding: 0; list-style: none; color: #fcd34d; }
+.ct-pe__ainotes li + li { margin-top: 2px; }
+.ct-pe__back { margin: 0 0 6px; }
 
 .ct__listhead { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 /* ticks across every card: "Chọn mọi video" + "✏️ Chỉnh N video" */

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import subprocess
 import time
@@ -251,36 +252,111 @@ def test_typed_parts_skip_the_ai_and_are_cut_back_to_the_video(monkeypatch):
         video_cut.SESSIONS.pop(s.id, None)
 
 
-def test_typed_parts_and_cut_now_never_hear_the_video(monkeypatch):
-    """Typed parts are cut as soon as the video is down; "✂️ Cắt luôn" downloads only and waits for the seller's parts —
-    neither runs Whisper (a part wanting subtitles is heard in the editor)."""
+def test_typed_parts_are_cut_at_once_and_self_cut_hears_behind(monkeypatch):
+    """Parts typed through the API are cut as soon as the video is down, never heard; "✂️ Tự cắt" downloads, waits for
+    the seller's parts and hears the words in the background (the parts it cuts get their lines) — never blocking."""
     monkeypatch.setattr(video_cut, "_pump", lambda: None)
 
     def prepared(x):
         x.duration_s, x.prepared, x.heard = 120.0, True, False
 
     def no_whisper(*a, **k):
-        raise AssertionError("must not run Whisper")
+        raise AssertionError("must not run Whisper in the cutting thread")
 
+    heard_later: list = []
     monkeypatch.setattr(video_cut, "_prepare", prepared)
     monkeypatch.setattr(video_cut, "_hear", no_whisper)
-    monkeypatch.setattr(video_cut, "hear_later", no_whisper)
+    monkeypatch.setattr(video_cut, "hear_later", lambda x: heard_later.append(x.id) or x)
     cut_with: list = []
     monkeypatch.setattr(video_cut, "_cut_all", lambda x, rows, base: cut_with.append(rows))
     _, (s,) = video_cut.start(links=["https://youtu.be/a"], media=[], how="manual", rows=[{"start": 0, "end": 73, "title": "Một"}])
     _, (q1, q2) = video_cut.start(links=["https://youtu.be/b", "https://youtu.be/c"], media=[], quick=True, how="ai", prompt="x")
     try:
         video_cut._run(s)
-        assert s.error is None and len(cut_with) == 1
+        assert s.error is None and len(cut_with) == 1 and heard_later == []
         for q in (q1, q2):
             assert q.quick and q.ask and q.how == "manual" and not q.rows
             video_cut._run(q)
-            assert q.status == "review" and q.error is None and q.hear == "" and not q.rows
+            assert q.status == "review" and q.error is None and not q.rows and "nhập các đoạn" in q.phase
             assert video_cut.public(q)["quick"] is True
+        assert heard_later == [q1.id, q2.id]
         assert len(cut_with) == 1  # nothing is cut before the seller's parts arrive
     finally:
         for x in (s, q1, q2):
             video_cut.SESSIONS.pop(x.id, None)
+
+
+def test_parts_cut_while_hearing_get_their_lines_and_the_editor_waits_for_them(monkeypatch):
+    """A part cut before the video was heard: the editor's "🎧 Nghe lời" follows the cut page's hearing instead of
+    starting its own, and the part has its lines (rendering in its template or not) once that is done."""
+    from flowboard.services import dub, video_edit
+
+    s = _session(seconds=40.0, lines=4)
+    s.heard, s.hear, s.hear_progress = False, "run", 37
+    words = list(s.segments)
+    s.segments = []
+    jobs = []
+    for i, (a, b, status) in enumerate([(0.0, 20.0, "done"), (20.0, 40.0, "rendering")], 1):
+        job = dub.Job(id=f"cutpart{i}{s.id}"[:12], url=None, source_media_id="m", sub_lang="none")
+        job.kind, job.mode, job.status = "cut", "sub", status
+        job.cut = {"session_id": s.id, "index": i, "start": a, "end": b}
+        dub.JOBS[job.id] = job
+        jobs.append(job)
+        s.parts.append({"index": i, "start": a, "end": b, "job_id": job.id})
+    video_cut.SESSIONS[s.id] = s
+    monkeypatch.setattr(dub, "persist", lambda job: None)
+    monkeypatch.setattr(dub, "_save_board", lambda job: job.board_id)
+    try:
+        assert video_edit.hear_state(jobs[0].id) == {"state": "run", "progress": 37, "error": ""}
+        assert video_edit.hear(jobs[0]) == {"state": "run", "progress": 37, "error": ""}  # no second Whisper
+        assert jobs[0].id not in video_edit._HEAR
+        s.segments, s.heard = words, True
+        video_cut._lines_for_parts(s)
+        s.hear = "done"
+        assert jobs[0].segments and jobs[1].segments  # the one still rendering gets them too
+        assert jobs[0].segments[0].start == 0.3 and jobs[1].segments[0].start == 0.3
+        assert video_edit.hear_state(jobs[0].id)["state"] == "done"
+        jobs[0].segments = []
+        assert video_edit.hear_state(jobs[0].id)["state"] == "error"  # heard, but nothing said in that part
+    finally:
+        video_cut.SESSIONS.pop(s.id, None)
+        for job in jobs:
+            dub.JOBS.pop(job.id, None)
+
+
+def test_the_ai_rewrites_the_sellers_parts_and_flags_what_it_made_up(monkeypatch):
+    """"✨ AI viết lại": free words → the parts as said; "tới hết" = the video's end; a time or a title the seller never
+    wrote is pointed out, a missing title stays missing."""
+    seen = {}
+
+    async def fake_llm(feature, prompt, **kw):
+        seen["prompt"], seen["system"] = prompt, kw.get("system_prompt", "")
+        return json.dumps({"parts": [
+            {"start": 30, "end": "1:45", "title": "Mở hộp", "subtitle": ""},
+            {"start": None, "end": 200, "title": "Review chất vải", "subtitle": "Mặc thử"},
+            {"start": 200, "end": None, "title": "", "subtitle": ""},
+        ], "problems": ["Không có giờ cho “đoạn nói về giá” nên bỏ qua."]})
+
+    monkeypatch.setattr(video_cut, "run_llm", fake_llm)
+    text = "đoạn 1 từ 0:30 tới 1:45 tên mở hộp; đoạn 2 tiếp theo tới 3 phút, review chất vải - mặc thử; đoạn 3 tới hết; đoạn nói về giá"
+    out = asyncio.run(video_cut.format_list(text, 250.0))
+    assert "4:10" in seen["prompt"] or "04:10" in seen["prompt"]
+    assert "CONVERTER" in seen["system"]
+    assert out["parts"] == [
+        {"start": 30.0, "end": 105.0, "title": "Mở hộp", "subtitle": ""},
+        {"start": 105.0, "end": 200.0, "title": "Review chất vải", "subtitle": "Mặc thử"},
+        {"start": 200.0, "end": 250.0, "title": "", "subtitle": ""},
+    ]
+    notes = " ".join(out["notes"])
+    assert "đoạn nói về giá" in notes
+    assert "03:20" in notes  # 200 s: the seller said "3 phút" (180)
+    assert "Đoạn 3 chưa có tiêu đề" in notes
+    assert "Tiêu đề không thấy" not in notes  # "mở hộp" / "review chất vải - mặc thử" are the seller's words
+    # the video's length not known yet: "to the end" stays open and is said so
+    out = asyncio.run(video_cut.format_list(text, 0))
+    assert out["parts"][2]["end"] is None and any("tới hết video" in n for n in out["notes"])
+    with pytest.raises(video_cut.CutError):
+        asyncio.run(video_cut.format_list("   ", 100))
 
 
 def test_analyse_first_then_each_video_waits_for_its_parts(monkeypatch):

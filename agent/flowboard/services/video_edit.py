@@ -249,15 +249,38 @@ _HEAR: dict[str, dict[str, Any]] = {}
 _HEAR_LOCK = threading.Lock()   # one video heard at a time (Whisper shares the card)
 
 
+def _cut_hearing(job_id: str) -> Optional[dict[str, Any]]:
+    """A part of "✂️ Cắt video" whose whole video is being heard (or was): the cut page's hearing stands for it —
+    an open editor waits for that one instead of starting a second Whisper on the part."""
+    from flowboard.services import video_cut
+    job = dub.JOBS.get(job_id)
+    sid = str((job.cut or {}).get("session_id") or "") if job is not None and job.kind == "cut" else ""
+    s = video_cut.find(sid) if sid else None
+    if s is None:
+        return None
+    if s.hear in ("wait", "run"):
+        return {"state": s.hear, "progress": int(s.hear_progress or 0), "error": ""}
+    if s.hear == "done" and s.heard:
+        if job is not None and job.segments:
+            return {"state": "done", "progress": 100, "error": ""}
+        return {"state": "error", "progress": 0, "error": "Đoạn này không có lời nói (chỉ nhạc / tiếng động)."}
+    return None
+
+
 def hear_state(job_id: str) -> dict[str, Any]:
     h = _HEAR.get(job_id)
-    return {"state": h["state"], "progress": h["progress"], "error": h["error"]} if h else {"state": "", "progress": 0, "error": ""}
+    if h:
+        return {"state": h["state"], "progress": h["progress"], "error": h["error"]}
+    return _cut_hearing(job_id) or {"state": "", "progress": 0, "error": ""}
 
 
 def hear(job: dub.Job) -> dict[str, Any]:
     """Hear this video's words in the background → its lines (subtitles "the words heard"). Nothing is rendered."""
     if job.segments:
         raise EditError("Video này đã có lời rồi.")
+    via_cut = _cut_hearing(job.id)
+    if via_cut and via_cut["state"] in ("wait", "run"):
+        return via_cut  # the cut page is hearing the whole video: this part gets its lines from that
     if job.status in WORKING:
         raise EditError("Video đang xuất — đợi xong rồi nghe lời.")
     if not dub.status().get("available"):

@@ -116,7 +116,7 @@ export interface CutStart {
   title_lang?: string;
   /** "🔍 Phân tích": only download + hear; each video then waits for its parts (typed, or the AI's) */
   analyze?: boolean;
-  /** "✂️ Cắt luôn": only download (no hearing, no AI); each video then waits for the parts typed / pasted on its card */
+  /** "✂️ Tự cắt": download (the words heard behind it, no AI pick); each video then waits for the parts typed / pasted on its card */
   quick?: boolean;
   /** "Tự cắt" (how manual): the parts typed by the seller, seconds */
   rows?: { start: number; end: number; title: string; subtitle?: string }[];
@@ -140,6 +140,11 @@ export const suggestCut = (id: string, body: { how: CutHow; prompt: string; min_
 export const cutNow = (id: string, rows: DubCutRow[], how?: "manual", adjust?: DubAdjust | Record<string, never>, speed?: number, volume?: number) =>
   post<CutSession>(`/api/cut/sessions/${id}/cut`, { rows, ...(how ? { how } : {}), ...(adjust ? { adjust } : {}), ...(speed !== undefined ? { speed } : {}),
                                                     ...(volume !== undefined ? { volume } : {}) });
+/** "✨ AI viết lại": the seller's parts written any way → the parts exactly as said (end null = "to the end" while the
+ *  video's length is not known yet); ``notes`` = what the AI could not do or wrote that the seller never did. */
+export interface ListRewrite { parts: { start: number; end: number | null; title: string; subtitle: string }[]; notes: string[] }
+export const rewriteCutList = (text: string, durationS: number) =>
+  post<ListRewrite>("/api/cut/format-list", { text, duration_s: durationS });
 /** Hear the words now (Whisper, in the background) / stop hearing. */
 export const hearCut = (id: string, on: boolean) => post<CutSession>(`/api/cut/sessions/${id}/hear`, { on });
 export const isHearing = (s: CutSession) => s.hear === "wait" || s.hear === "run";

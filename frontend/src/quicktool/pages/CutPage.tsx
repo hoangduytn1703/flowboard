@@ -42,11 +42,11 @@ function copyText(text: string, ok: string) {
 interface UpFile { key: string; name: string; media_id?: string; busy: boolean; error?: string }
 
 const MODE_KEY = "flowboard.cut.mode";
-/** "✨ AI phân tích": download + hear + the AI picks the parts at once · "✂️ Tự cắt": download only, the seller's parts */
+/** "✨ AI phân tích": download + hear + the AI picks the parts at once · "✂️ Tự cắt": download (heard behind), the seller's parts */
 type StartMode = "ai" | "self";
 const START_MODES: { key: StartMode; label: string; hint: string }[] = [
   { key: "ai", label: "✨ AI phân tích", hint: "Tool tải video, nghe lời rồi AI chọn sẵn các đoạn — bạn xem, sửa rồi bấm Cắt." },
-  { key: "self", label: "✂️ Tự cắt", hint: "Tool chỉ tải video về. Bạn dán danh sách đoạn hoặc gõ giờ trên thẻ của video — nhập được ngay khi đang tải." },
+  { key: "self", label: "✂️ Tự cắt", hint: "Tool tải video về và nghe lời ở phía sau. Bạn gõ các đoạn trên thẻ của video (gõ tự do cũng được, AI viết lại đúng định dạng) — cắt đúng y các đoạn bạn gõ." },
 ];
 
 function hostOf(url: string | null): string {
@@ -436,7 +436,7 @@ function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, o
           <strong title={s.url ?? s.title}>{sessionName(s)}</strong>
           <small>
             {[s.url ? hostOf(s.url) : "file tải lên", s.duration_s ? fmtClock(s.duration_s) : "", s.language ? `tiếng ${s.language}` : "",
-              s.prepared ? (s.lines ? `${s.lines} câu` : s.heard ? "không có lời" : hearing ? "đang nghe lời" : quick ? "" : "chưa nghe lời") : "", howLabel,
+              s.prepared ? (s.lines ? `${s.lines} câu` : s.heard ? "không có lời" : hearing ? "đang nghe lời" : "chưa nghe lời") : "", howLabel,
               s.how === "prompt" || s.how === "manual" ? "" : s.min_s === s.max_s ? `mỗi đoạn ${String(Math.round(s.min_s / 6) / 10).replace(".", ",")} phút` : `${s.min_s}–${s.max_s} giây`].filter(Boolean).join(" · ")}
           </small>
         </div>
@@ -459,16 +459,19 @@ function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, o
           <span className="ct-hear__dot" aria-hidden="true" />
           <div className="ct-hear__body">
             <strong>🎧 Đang nghe lời trong video{s.hear === "run" ? ` · ${s.hear_progress ?? 0}%` : " · chờ video trước nghe xong"}</strong>
-            <small>Không cần chờ: tự nhập đoạn rồi bấm ✂️ Cắt được ngay. Nghe xong thì “AI chọn đoạn” và phụ đề mới dùng được.</small>
+            <small>{quick ? "Không cần chờ: nhập đoạn rồi bấm ✂️ Cắt được ngay — các video cắt ra tự có lời khi nghe xong (bật phụ đề trong ✏️ Chỉnh)."
+              : "Không cần chờ: tự nhập đoạn rồi bấm ✂️ Cắt được ngay. Nghe xong thì “AI chọn đoạn” và phụ đề mới dùng được."}</small>
             <div className="qt-dub__bar"><span style={{ width: `${s.hear === "run" ? s.hear_progress ?? 0 : 0}%` }} /></div>
           </div>
           <StopButton label="Bỏ nghe lời" className="qt-btn qt-btn--small qt-btn--ghost" title="Dừng nghe lời — video vẫn cắt tay được; không có AI chọn đoạn và phụ đề"
                       onStop={() => hearCut(s.id, false).then(onChanged, (e) => { toast.error(errMessage(e)); throw e; })} />
         </div>
       )}
-      {s.prepared && !busy && !hearing && !s.heard && canHear && !quick && (
+      {s.prepared && !busy && !hearing && !s.heard && canHear && (
         <p className="ct-hear ct-hear--idle">
-          <span>{s.hear === "error" ? `⚠ Nghe lời lỗi: ${s.hear_error || "không rõ"}` : "Video này chưa được nghe lời — cần cho “AI chọn đoạn” và phụ đề (cắt tay thì không cần)."}</span>
+          <span>{s.hear === "error" ? `⚠ Nghe lời lỗi: ${s.hear_error || "không rõ"}`
+            : quick ? "Video này chưa được nghe lời — các video cắt ra sẽ chưa có lời để làm phụ đề."
+            : "Video này chưa được nghe lời — cần cho “AI chọn đoạn” và phụ đề (cắt tay thì không cần)."}</span>
           <button type="button" className="qt-btn qt-btn--small" onClick={() => void act(() => hearCut(s.id, true), "Đang nghe lời ở phía sau — bạn cứ làm tiếp.")}>
             🎧 {s.hear === "error" ? "Nghe lại" : "Nghe lời"}
           </button>
@@ -655,7 +658,7 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
     }
   }
   async function cut() {
-    if (textBad) { toast.warning(textState === "empty" ? "Chưa có đoạn nào — dán / gõ các đoạn ở tab Văn bản." : "Tab Văn bản còn dòng sai định dạng — sửa xong mới cắt được."); return; }
+    if (textBad) { toast.warning(textState === "empty" ? "Chưa có đoạn nào — dán / gõ các đoạn ở tab Văn bản." : "Tab Văn bản chưa đúng định dạng — bấm ✨ AI viết lại hoặc sửa tay rồi mới cắt được."); return; }
     if (!s.prepared) { toast.info("Video đang tải về — tải xong là bấm Cắt được."); return; }
     setTried(true);
     if (plan.problems.length) {
@@ -694,8 +697,8 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
         )}
         <div className="ct-rows__side">
           {quick && (
-            <p className="ct-rows__tip">Dán danh sách vào tab <b>✍️ Văn bản</b> hoặc gõ giờ ở tab <b>▦ Bảng</b> — hai tab là một danh sách.
-              {s.prepared ? "" : " Nhập được ngay, tải xong là bấm Cắt."}</p>
+            <p className="ct-rows__tip">Gõ các đoạn ở tab <b>✍️ Văn bản</b> (gõ tự do cũng được — bấm <b>✨ AI viết lại</b> cho đúng định dạng) hoặc ở tab <b>▦ Bảng</b>.
+              Tool cắt đúng y các đoạn bạn gõ.{s.prepared ? "" : " Nhập được ngay, tải xong là bấm Cắt."}</p>
           )}
           {!quick && note && <p className="ct-s__note">💡 {note}</p>}
           {!quick && name && (
@@ -739,7 +742,7 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
                    now={s.source_url ? () => video.current?.currentTime ?? null : undefined} onPlay={s.source_url ? play : undefined} />
       <div className="ct-rows__foot">
         <span className="ct-rows__sum" role="status">
-          {textState === "empty" ? "Chưa có đoạn nào — dán danh sách hoặc gõ ở tab Bảng" : textBad ? "Tab Văn bản còn dòng chưa đúng định dạng — sửa xong mới cắt được"
+          {textState === "empty" ? "Chưa có đoạn nào — dán danh sách hoặc gõ ở tab Bảng" : textBad ? "Tab Văn bản chưa đúng định dạng — bấm ✨ AI viết lại hoặc sửa tay rồi mới cắt được"
             : plan.parts.length ? `${plan.parts.length} đoạn · tổng ${clockText(total)}${dur ? ` / video ${clockText(dur)}` : ""}` : dur ? `Video dài ${clockText(dur)}` : ""}
         </span>
         <span className="ct-rows__sp" />

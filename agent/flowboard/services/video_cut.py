@@ -445,7 +445,7 @@ def start(*, links: list[str], media: list[dict[str, Any]], how: str = "ai", pro
         raise CutError(f"Đang có {len(busy)} video chờ cắt — đợi bớt rồi thêm tiếp")
     how = normalize_how(how)
     prompt = clean_prompt(prompt)
-    if quick:  # "✂️ Cắt luôn": like "Phân tích" without the hearing — only the download, then the seller's parts
+    if quick:  # "✂️ Tự cắt": like "Phân tích" without the AI — the download (+ hearing behind it), then the seller's parts
         analyze = True
     if analyze:  # only download + hear now; how to cut is chosen per video afterwards
         how, prompt = "manual", ""
@@ -507,13 +507,11 @@ def _run(s: Session) -> None:
         if not s.prepared:
             _prepare(s)
         if s.ask and not s.rows:
-            # "🔍 Phân tích": ready — the seller now types the parts or asks the AI (the card shows the editor).
-            # The words are heard in the background: nothing waits for Whisper but the AI's pick and the subtitles.
-            # "✂️ Cắt luôn" is never heard: the seller's parts only.
-            if s.quick:
-                s.status, s.phase, s.progress = "review", "Đã tải xong — nhập các đoạn rồi bấm ✂️ Cắt", 100
-                return
-            s.status, s.phase, s.progress = "review", "Đã tải xong — chọn các đoạn rồi bấm ✂️ Cắt", 100
+            # "🔍 Phân tích" / "✂️ Tự cắt": ready — the seller now types the parts (or asks the AI, not in "Tự cắt").
+            # The words are heard in the background either way: nothing waits for Whisper, and the parts cut before
+            # it is done get their lines when it is (the editor then has the words — subtitles a click away).
+            s.status, s.progress = "review", 100
+            s.phase = "Đã tải xong — nhập các đoạn rồi bấm ✂️ Cắt" if s.quick else "Đã tải xong — chọn các đoạn rồi bấm ✂️ Cắt"
             hear_later(s)
             return
         # typed parts never wait for Whisper (a part wanting subtitles is heard in the editor: "🎧 Nghe lời")
@@ -550,7 +548,8 @@ def _run(s: Session) -> None:
 
 def _prepare(s: Session) -> None:
     """Download (link) → probe. A video the AI picks the parts of is heard right away (Whisper); one sent to be analysed
-    first is heard in the background afterwards; one with typed parts / "✂️ Cắt luôn" is not heard here at all."""
+    first ("🔍 Phân tích", "✂️ Tự cắt") is heard in the background afterwards; one sent with its parts already typed
+    (the API's ``how == "manual"``) is not heard here at all."""
     from flowboard.services.video_fetch import FetchError, extract_url, fetch_video
 
     assert s.work is not None
@@ -663,9 +662,9 @@ def _hear_bg(s: Session) -> None:
             s.hear = "skip"
             return
         _hear(s, progress=progress, stop=gone)
-        s.hear, s.hear_progress = ("done", 100) if s.heard else ("", 0)
-        if s.heard:
+        if s.heard:  # the parts' lines first: an open editor reloads its part the moment it reads "done"
             _lines_for_parts(s)
+        s.hear, s.hear_progress = ("done", 100) if s.heard else ("", 0)
     except (CutError, dub.DubError) as exc:
         s.hear, s.hear_error = ("skip", "") if s.hear_stop else ("error", str(exc)[:300])
     except Exception as exc:  # noqa: BLE001 — never die silently
@@ -677,15 +676,22 @@ def _hear_bg(s: Session) -> None:
 
 
 def _lines_for_parts(s: Session) -> None:
-    """Parts cut before the video was heard get their lines now (subtitles can be switched on in the editor)."""
+    """Parts cut before the video was heard get their lines now (subtitles can be switched on in the editor).
+    A part still being rendered in its template gets them too: with subtitles off the render never reads them,
+    and it saves them with the rest when it is done."""
     for p in s.parts:
         job = dub.find_job(str(p.get("job_id") or ""))
-        if job is None or job.segments or job.status in ("queued", "running", "rendering"):
+        if job is None or job.segments:
+            continue
+        busy = job.status in ("queued", "running", "rendering")
+        if busy and job.sub_lang != "none":
             continue
         job.segments = part_lines(s, float(p["start"]), float(p["end"]))
         job.language = s.language
-        if job.segments:
+        if job.segments and not busy:
             dub.persist(job)
+            if job.board_id:
+                dub._save_board(job)  # the clip's snapshot follows (another machine reopens it with its lines)
 
 
 def _source(s: Session) -> Path:
@@ -840,6 +846,154 @@ async def suggest_again(s: Session, *, how: str, prompt: str, min_s: Any, max_s:
     s.rows, s.by, s.note, s.name = res["rows"], res["by"], res["note"], res.get("name", "")
     persist(s)
     return res
+
+
+# ── "✂️ Tự cắt": the seller's own words → the list (the AI only rewrites, never picks) ───────────────
+
+LIST_TEXT_MAX = 8000
+
+_LIST_SYSTEM = (
+    "You rewrite a video seller's cutting instructions into a strict list. You are a CONVERTER, not an editor: the "
+    "seller already decided every part and you only write it in the required shape. Rules: one part for each part "
+    "the seller names, in the seller's order; never add, drop, merge, split, reorder, shorten or extend a part. Times "
+    "exactly as the seller wrote them, in seconds (\"1:13\" = 73, \"01:02:03\" = 3723, \"1 phút 30\" / \"1p30\" = 90, "
+    "\"90s\" / \"90 giây\" = 90, \"2 phút\" = 120). \"từ đầu\" / from the start = 0. A part that runs \"tới hết\" / to "
+    "the end of the video has end null. A part said to start where the one before ends starts at that end. Do arithmetic "
+    "ONLY when the seller literally asks for it (\"chia đều 3 đoạn\", \"mỗi đoạn 1 phút\") and only with the VIDEO "
+    "LENGTH given. The title and the second title are the seller's own words, copied as written: fix nothing, "
+    "translate nothing, shorten nothing, invent nothing — a part the seller gave no title gets title \"\"; subtitle is "
+    "\"\" unless the seller gives a second title (after \" - \", or called tiêu đề phụ / sub title / title phụ). You do "
+    "not see the video: never pick a part by what is said or shown in it — an instruction that names no time "
+    "(\"đoạn nói về giá\") is left out and explained in problems. Lines already shaped like "
+    "\"1. [00:00–01:13]: Title - Second title\" are kept exactly. problems: one short Vietnamese sentence per thing "
+    "you could not turn into times (empty when everything converted). Output ONLY one JSON object: "
+    "{\"parts\": [{\"start\": <seconds>, \"end\": <seconds or null>, \"title\": str, \"subtitle\": str}], \"problems\": [str]}"
+)
+
+_CLOCK_RE = re.compile(r"(?<!\d)(\d{1,3}):(\d{1,2})(?::(\d{1,2}))?(?:[.,](\d{1,3}))?")
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _clock(sec: float) -> str:
+    v = max(0.0, round(float(sec), 1))
+    h, rest = divmod(v, 3600)
+    m, s = divmod(rest, 60)
+    ss = f"{int(s):02d}" if float(s).is_integer() else f"{s:04.1f}"
+    return f"{int(h)}:{int(m):02d}:{ss}" if h else f"{int(m):02d}:{ss}"
+
+
+def _plain(text: str) -> str:
+    """Lowercase, no Vietnamese marks, letters and digits only — to find a title in the seller's words."""
+    import unicodedata
+    t = unicodedata.normalize("NFD", str(text or "").lower().replace("đ", "d"))
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    return re.sub(r"[^a-z0-9]+", " ", t).strip()
+
+
+def said_times(text: str) -> set[float]:
+    """Every time the seller's words can mean: clocks (m:ss, h:mm:ss) and every number as seconds or as minutes
+    ("1p30" → 1, 30, 60, 90…). Only for telling which of the AI's times the seller never wrote."""
+    out: set[float] = set()
+    for m in _CLOCK_RE.finditer(text):
+        a, b, c, frac = m.groups()
+        a_, b_ = int(a), int(b)
+        sec = (a_ * 3600 + b_ * 60 + int(c)) if c is not None else (a_ * 60 + b_)
+        out.add(sec + (float(f"0.{frac}") if frac else 0.0))
+    nums = [float(n.replace(",", ".")) for n in _NUMBER_RE.findall(text)]
+    for n in nums:
+        out.update({n, n * 60, n * 3600})
+    for a, b in zip(nums, nums[1:]):  # "1 phút 30", "1p30": minutes then seconds
+        if b < 60:
+            out.add(a * 60 + b)
+    return out
+
+
+def _seconds(v: Any) -> Optional[float]:
+    """The AI's time: seconds, or a clock string it wrote anyway."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if v >= 0 else None
+    m = _CLOCK_RE.fullmatch(str(v).strip())
+    if m:
+        a, b, c, frac = m.groups()
+        sec = (int(a) * 3600 + int(b) * 60 + int(c)) if c is not None else (int(a) * 60 + int(b))
+        return sec + (float(f"0.{frac}") if frac else 0.0)
+    try:
+        f = float(str(v).replace(",", "."))
+    except ValueError:
+        return None
+    return f if f >= 0 else None
+
+
+async def format_list(text: str, duration_s: float = 0.0) -> dict[str, Any]:
+    """"✨ AI viết lại": the seller's cutting instructions, written any way, → the parts of the list
+    ``{parts: [{start, end, title, subtitle}], notes: [str]}`` (end None = "to the end" while the video's length is not
+    known yet). The AI converts only; ``notes`` also say what it wrote that the seller never did — times worked out,
+    titles not found in the words — so they are checked before cutting."""
+    text = str(text or "").strip()[:LIST_TEXT_MAX]
+    if not text:
+        raise CutError("Gõ các đoạn cần cắt trước")
+    dur = max(0.0, float(duration_s or 0))
+    length = (f"VIDEO LENGTH: {_clock(dur)} ({dur:.1f} seconds)" if dur > 0
+              else "VIDEO LENGTH: not known yet (the video is still downloading) — a part to the end has end null")
+    prompt = f"{length}\nTHE SELLER'S INSTRUCTIONS:\n{text}\nEND OF THE INSTRUCTIONS."
+    data: Optional[dict[str, Any]] = None
+    for attempt in (1, 2):  # an answer that is not JSON is asked again once
+        try:
+            answer = await run_llm("auto_prompt", prompt if attempt == 1 else prompt + "\n\nAnswer with the JSON object only.",
+                                   system_prompt=_LIST_SYSTEM, timeout=90, effort="low")
+        except LLMError as exc:
+            raise CutError(f"AI chưa viết lại được: {exc}") from exc
+        try:
+            data = dub_split._json_obj(answer)
+            break
+        except dub_split.SplitError:
+            logger.warning("video_cut: list answer %d is not JSON: %.300s", attempt, answer)
+            if attempt == 2:
+                raise CutError("AI trả lời sai dạng — bấm lại, hoặc gõ đúng định dạng 1. [00:00–01:13]: Tiêu đề")
+
+    def words(v: Any, n: int) -> str:
+        return re.sub(r"\s+", " ", str(v or "")).strip()[:n]
+
+    notes = [words(p, 240) for p in (data or {}).get("problems") or [] if words(p, 240)][:6]
+    said, plain_text = said_times(text), _plain(text)
+    parts: list[dict[str, Any]] = []
+    worked_out: list[str] = []
+    no_title: list[int] = []
+    other_title: list[str] = []
+    prev_end = 0.0
+    for raw in ((data or {}).get("parts") or [])[:dub_split.MAX_PARTS]:
+        if not isinstance(raw, dict):
+            continue
+        n = len(parts) + 1
+        start = _seconds(raw.get("start"))
+        start = prev_end if start is None else start  # no start said: the part goes on from the one before
+        end = _seconds(raw.get("end"))
+        if end is None and dur > 0:
+            end = dur  # "tới hết"
+        elif end is None:
+            notes.append(f"Đoạn {n} chạy tới hết video — tải xong mới biết giờ cuối: bấm ✨ AI viết lại lần nữa hoặc gõ giờ.")
+        title, subtitle = words(raw.get("title"), 200), words(raw.get("subtitle"), 200)
+        for t in (start, end):
+            if t is None or t <= 0.05 or (dur > 0 and abs(t - dur) <= 0.6):
+                continue
+            if not any(abs(t - x) <= 0.6 for x in said) and _clock(t) not in worked_out:
+                worked_out.append(_clock(t))
+        if not title:
+            no_title.append(n)
+        for t in (title, subtitle):
+            if t and _plain(t) not in plain_text:
+                other_title.append(f"“{t[:60]}”")
+        parts.append({"start": round(start, 2), "end": None if end is None else round(end, 2), "title": title, "subtitle": subtitle})
+        prev_end = end if end is not None else prev_end
+    if worked_out:
+        notes.append(f"Giờ không có sẵn trong chữ bạn gõ (AI tự tính): {', '.join(worked_out[:8])} — kiểm lại trước khi cắt.")
+    if other_title:
+        notes.append(f"Tiêu đề không thấy trong chữ bạn gõ: {', '.join(other_title[:4])} — kiểm lại.")
+    if no_title:
+        notes.append(f"Đoạn {', '.join(map(str, no_title))} chưa có tiêu đề — gõ thêm sau dấu “:”.")
+    return {"parts": parts, "notes": notes}
 
 
 # ── cutting ────────────────────────────────────────────────────────────────

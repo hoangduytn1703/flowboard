@@ -216,7 +216,10 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
           const heard = docFrom(fresh);
           change((d) => ({ ...d, cues: heard.cues, lang: heard.lang }));
           onJob(fresh);
-          toast.success(`Đã nghe xong ${heard.cues.length} câu — phụ đề đã bật, chỉnh kiểu chữ ở tab 💬 Phụ đề.`);
+          // a part of "✂️ Cắt video" gets the words with its subtitles still off: they are one pick away
+          toast.success(heard.lang === "none"
+            ? `Đã nghe xong ${heard.cues.length} câu — cần phụ đề thì chọn “Đúng lời trong video” ở tab 💬 Phụ đề.`
+            : `Đã nghe xong ${heard.cues.length} câu — phụ đề đã bật, chỉnh kiểu chữ ở tab 💬 Phụ đề.`);
         }
         setHear(h);
       } catch { /* the next tick tries again */ }
