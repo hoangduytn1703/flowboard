@@ -96,7 +96,13 @@ def test_render_job_edits_lines_and_refuses_bad_state(client, monkeypatch, tmp_p
     assert [s.text for s in job.segments] == ["Một", "Hai"] and job.style == "outline" and job.voice == "vi-VN-NamMinhNeural"
     assert ran["render"] is True
     job.status = "rendering"
+    # an export under way takes what is asked last: it is stopped and goes again (27/12 — "Áp cho cả loạt" skipped those)
+    r = client.post("/api/dub/jobs/j2/render", json={"style": "box_white"})
+    assert r.status_code == 200 and job.stop is True and job._again["style"] == "box_white"
+    job._again, job.stop = None, False
+    job.status = "running"  # a first full run (hearing, translating, reading the voice) is still refused
     assert client.post("/api/dub/jobs/j2/render", json={}).status_code == 400
+    job.status = "rendering"
     assert client.post("/api/dub/jobs/j2/stop").json()["status"] == "rendering" and job.stop is True
     dub.JOBS.pop("j2", None)
 

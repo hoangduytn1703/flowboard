@@ -252,7 +252,10 @@ def _run_ytdlp(url: str, media_id: str, max_duration_s: Optional[float] = None,
         # (TikTok Shop / ad videos: the web page gives the music, the video only plays in the app) and the seller
         # got an .mp3 that looked like "no file". Without a picture yt-dlp now says "Requested format is not
         # available" and video_fetch tries the app's feed instead.
-        "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b[vcodec!=?none]/b*[vcodec!=?none]",
+        # h264 first (27/12): YouTube's best mp4 ≤ 720p is AV1, which the app's WebView2 only plays with an extension
+        # installed, decodes slower, and cannot be cut by stream copy into a piece every tool can read (dub_split
+        # ``_cut_copy``). Checked on three videos with the real yt-dlp: 398+140 (av01) before, 136/298+140 (avc1) now.
+        "-f", "bv*[height<=720][vcodec~='^(avc|h264)']+ba[ext=m4a]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b[vcodec!=?none]/b*[vcodec!=?none]",
         "--merge-output-format", "mp4",
         "--print", "after_move:title::%(title)s",
         "-o", str(out_dir / f"{media_id}.%(ext)s"),

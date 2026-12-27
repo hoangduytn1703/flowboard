@@ -40,7 +40,8 @@ from flowboard.services import dub_addon, dub_decor, dub_names, dub_remotion, ke
 from flowboard.services.free_translate import CJK
 from flowboard.services.llm import run_llm
 from flowboard.services.llm.base import LLMError
-from flowboard.services.video_export import _encode_args, _run, probe_clip
+from flowboard.services.video_export import (CPU_ENCODE_ARGS, _encode_args, _nvenc_available, _run, is_nvenc,
+                                             probe_clip, tool_encoder)
 from flowboard.short_id import generate_unique_short_id
 
 logger = logging.getLogger(__name__)
@@ -697,11 +698,18 @@ def canvas_rect(src_w: int, src_h: int, width: int, height: int, canvas: dict) -
 
 
 def canvas_filter(canvas: Optional[dict], src_w: int, src_h: int, width: int, height: int,
-                  src: str = "[0:v]", out: str = "[vc]", bg_index: Optional[int] = None) -> str:
+                  src: str = "[0:v]", out: str = "[vc]", bg_index: Optional[int] = None,
+                  fps: Optional[str] = None, bg_still: bool = False) -> str:
     """The source picture into the ``width``×``height`` format: cropped to fill (at ``pos`` along the cut axis), or
     whole (:func:`canvas_rect`) over a background — a blurred copy of itself, black, a colour, a grid, or the
     uploaded picture / video of input ``bg_index`` (that background takes the main video's frame timing, as VieDub
-    does: it is laid over a copy of the video, the video's frames drive the output). Empty when there is nothing to do."""
+    does: it is laid over a copy of the video, the video's frames drive the output). Empty when there is nothing to do.
+
+    ``fps`` (the source's frame rate, :func:`probe_fps`) turns on the fast way for a background that never changes —
+    the grid, and an uploaded picture (``bg_still``): it is drawn ONCE, that one frame is repeated at ``fps`` and the
+    video is laid on it. Painting the grid on every frame (drawbox + drawgrid over a scaled copy of the video) was
+    the slowest thing in an export: 60 s of 720×1280 took 19.4 s of filters, drawn once 2.4 s — the same pixels
+    (measured 27/12, PSNR inf)."""
     if not canvas:
         return ""
     fit = canvas.get("fit", "blur")
@@ -717,13 +725,23 @@ def canvas_filter(canvas: Optional[dict], src_w: int, src_h: int, width: int, he
     if fit in ("black", "color") or (fit in CANVAS_BG_MEDIA and bg_index is None):
         color = "black" if fit == "black" else "0x" + canvas.get("color", CANVAS_DEFAULT["color"])[1:]
         return f"{src}{fg},pad={width}:{height}:{x}:{y}:color={color}{out}"
+    # one frame held and repeated at the source's rate (the video's own frames are picked by their time)
+    hold = f"format=yuv420p,trim=end_frame=1,loop=loop=-1:size=1:start=0,fps={fps},setsar=1[cv_bg]" if fps else ""
     if fit == "grid":
         cell = max(8, round(width * canvas.get("cell", CANVAS_DEFAULT["cell"])))
         t = max(1, round(min(width, height) / 400))
         ox, oy = (width % cell) // 2, (height % cell) // 2  # the grid centred, like the preview
+        ground, line = canvas.get("color", CANVAS_DEFAULT["color"])[1:], canvas.get("line", CANVAS_DEFAULT["line"])[1:]
+        if hold:
+            return (f"color=c=0x{ground}:s={width}x{height}:r={fps},drawgrid=x={ox}:y={oy}:w={cell}:h={cell}:t={t}:c=0x{line}@1,{hold};"
+                    f"{src}{fg}[cv_fg];[cv_bg][cv_fg]overlay={x}:{y}:shortest=1{out}")
         bg = (f"[cv_a]scale={width}:{height},setsar=1,"
-              f"drawbox=x=0:y=0:w=iw:h=ih:color=0x{canvas.get('color', CANVAS_DEFAULT['color'])[1:]}@1:t=fill,"
-              f"drawgrid=x={ox}:y={oy}:w={cell}:h={cell}:t={t}:c=0x{canvas.get('line', CANVAS_DEFAULT['line'])[1:]}@1[cv_bg]")
+              f"drawbox=x=0:y=0:w=iw:h=ih:color=0x{ground}@1:t=fill,"
+              f"drawgrid=x={ox}:y={oy}:w={cell}:h={cell}:t={t}:c=0x{line}@1[cv_bg]")
+    elif fit in CANVAS_BG_MEDIA and hold and bg_still:
+        # an uploaded picture: scaled and converted once, not on every frame
+        return (f"[{bg_index}:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},{hold};"
+                f"{src}{fg}[cv_fg];[cv_bg][cv_fg]overlay={x}:{y}:shortest=1{out}")
     elif fit in CANVAS_BG_MEDIA:
         bg = (f"[cv_a]scale={width}:{height},setsar=1[cv_base];[{bg_index}:v]scale={width}:{height}:"
               f"force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,format=yuv420p[cv_img];"
@@ -914,7 +932,8 @@ def blur_filter(blur: Optional[dict], width: int, height: int, src: str = "[0:v]
 def video_filter(ass: Path, width: int, height: int, layout: Optional[dict],
                  mascot_index: Optional[int] = None, mascot_animated: bool = False,
                  frame_bg_index: Optional[int] = None, zoom: str = "",
-                 source: Optional[tuple[int, int]] = None, canvas_bg_index: Optional[int] = None) -> str:
+                 source: Optional[tuple[int, int]] = None, canvas_bg_index: Optional[int] = None,
+                 fps: Optional[str] = None, canvas_bg_still: bool = False) -> str:
     """The whole ``-filter_complex`` video part → ``[v]``: zoom (key moments, on the source), the output
     format (``source`` size → ``width``×``height``, :func:`canvas_filter`), frame, blur boxes,
     mascot (input ``mascot_index``, prepared by ``dub_decor.prepare_mascot``),
@@ -930,7 +949,8 @@ def video_filter(ass: Path, width: int, height: int, layout: Optional[dict],
         parts.append(f"{src}{zoom}[vz]")
         src = "[vz]"
     if source is not None:
-        fit = canvas_filter(lay["canvas"], source[0], source[1], width, height, src, "[vc]", canvas_bg_index)
+        fit = canvas_filter(lay["canvas"], source[0], source[1], width, height, src, "[vc]", canvas_bg_index,
+                            fps=fps, bg_still=canvas_bg_still)
         if fit:
             parts.append(fit)
             src = "[vc]"
@@ -2115,6 +2135,18 @@ def _separate_bgm(job: Job, ffmpeg: str, src: Path, bgm: Path, progress: Optiona
     _runner("separate", str(full), str(job.work / "vocals.wav"), str(bgm), progress=progress, stop=lambda: job.stop)
 
 
+def _piece_length(job: Job, duration: float) -> list[str]:
+    """``["-t", seconds]`` in front of the source of a part cut from a long video, when the file runs a little past
+    the part's own length — a piece cut by stream copy (dub_split ``_cut_copy``) starts on the right frame but keeps
+    a few frames after its end (the B-frames' order; ~0.17 s measured). The export stops where the part does."""
+    cut = job.cut if job.kind == "cut" and isinstance(job.cut, dict) else {}
+    try:
+        want = float(cut.get("end")) - float(cut.get("start"))
+    except (TypeError, ValueError):
+        return []
+    return ["-t", f"{want:.3f}"] if want > 0 and 0.02 < duration - want < 0.6 else []
+
+
 def _render(job: Job) -> None:
     ffmpeg = _ffmpeg()
     job.status = "rendering"
@@ -2201,7 +2233,7 @@ def _render(job: Job) -> None:
                         emphasis=emphasis_events(hl, job.layout, info.duration), total_s=info.duration)
     media_id = uuid.uuid4().hex
     dst = media_service.MEDIA_CACHE_DIR / f"{media_id}.mp4"
-    cmd = [ffmpeg, "-y", "-v", "error", "-i", str(src)]
+    cmd = [ffmpeg, "-y", "-v", "error", *_piece_length(job, info.duration), "-i", str(src)]
     if not sub_only:
         cmd += ["-i", str(voice)]  # input 1
     if bgm is not None:
@@ -2229,9 +2261,11 @@ def _render(job: Job) -> None:
     if mascot is not None:
         mascot_index = next_index
         cmd += dub_decor.mascot_input_args(*mascot)
+    fps = probe_fps(src)
     vgraph = video_filter(ass, out_w, out_h, job.layout, mascot_index, bool(mascot and mascot[1]), frame_bg_index,
-                          zoom=zoom_filter(hl, info.width, info.height, probe_fps(src)), source=(info.width, info.height),
-                          canvas_bg_index=canvas_bg_index)
+                          zoom=zoom_filter(hl, info.width, info.height, fps), source=(info.width, info.height),
+                          canvas_bg_index=canvas_bg_index, fps=fps,
+                          canvas_bg_still=bool(canvas_bg and canvas_bg[1] == "image"))
     agraph, amap = (audio_mix_sub(info.has_audio, sfx_index) if sub_only else audio_mix(bgm is not None, sfx_index))
     speed = normalize_layout(job.layout)["speed"]
     volgraph, amap = volume_graph(normalize_layout(job.layout)["volume"], amap)  # "Âm lượng": the whole mix
@@ -2244,12 +2278,18 @@ def _render(job: Job) -> None:
     cmd += ["-filter_complex", f"{vgraph};{agraph}" if agraph else vgraph, "-map", vmap]
     if amap:
         cmd += ["-map", amap]
-    cmd += [*_encode_args(ffmpeg), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-shortest",
+    tail = ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-shortest",
             "-metadata", f"comment={output_tag(job)}", "-movflags", "+faststart", str(dst)]
     def encoding(frac: float) -> None:  # (never raises: the encoder is stopped through ``stop``)
         job.phase, job.progress = "Đang xuất video", int(enc_lo + (enc_hi - enc_lo) * frac)
 
-    err = _run_encode(cmd, ENCODE_TIMEOUT_S, info.duration / speed, encoding, stop=lambda: job.stop)
+    with tool_encoder(ffmpeg) as enc:  # the card while it has room, else the processor (exports run side by side)
+        err = _run_encode(cmd + enc + tail, ENCODE_TIMEOUT_S, info.duration / speed, encoding, stop=lambda: job.stop)
+    if err and not job.stop and is_nvenc(enc):
+        # several exports run side by side now: a card that refuses one more encode (an old driver allows 2–3 at
+        # once) must not fail the video — the processor encodes this one
+        logger.warning("dub: the card refused the encode of %s (%s) — encoding on the processor", job.id, err[-200:])
+        err = _run_encode(cmd + CPU_ENCODE_ARGS + tail, ENCODE_TIMEOUT_S, info.duration / speed, encoding, stop=lambda: job.stop)
     if job.stop:
         from flowboard.services.proc import remove_soon
 
@@ -2565,8 +2605,21 @@ def _run_job(job: Job, render: bool) -> None:
         job.status, job.error = "error", f"{type(exc).__name__}: {exc}"
         logger.exception("dub: job %s crashed", job.id)
     finally:
+        again = getattr(job, "_again", None)
+        job._again = None  # type: ignore[attr-defined]
         job._render_only = False  # type: ignore[attr-defined]
-        persist(job)
+        job._quick = False  # type: ignore[attr-defined]
+        requeued = False
+        if again is not None:
+            # asked again while this export ran ("Áp cho cả loạt" on a part still being exported): that run was
+            # stopped, the video goes back in the queue with what was asked last
+            try:
+                render_job(job, **again)
+                requeued = True
+            except DubError as exc:
+                job.status, job.error = "error", str(exc)
+        if not requeued:
+            persist(job)
         _pump()
 
 
@@ -2769,6 +2822,7 @@ def stop_job(job: Job) -> Job:
     if _drop_queued(job):
         _pump()
     elif job.status in ("running", "rendering"):
+        job._again = None  # type: ignore[attr-defined] — "Dừng" also drops an export asked for after this one
         job.stop = True
     return job
 
@@ -2788,6 +2842,7 @@ def stop_batch(batch_id: str, *, now: bool = False) -> dict[str, int]:
     for j in jobs:
         if j.status in ("running", "rendering"):
             if now:
+                j._again = None  # type: ignore[attr-defined]
                 j.stop = True
                 stopped += 1
             else:
@@ -2860,9 +2915,60 @@ def remember_loop() -> None:
         pass
 
 
+def render_parallel() -> int:
+    """How many exports (and cuts) run side by side. An export that only draws the picture again
+    (:func:`_quick_export`) spends much of its time in filters that use one core each (scale, blur, the subtitles,
+    a sticker) while the card encodes, so several at once finish sooner than one after another — measured 27/12 on a
+    Ryzen 7 5800H + RTX 3060, 60 s of 9:16 + blurred background + subtitles: one 4.9 s, three at once 11.4 s
+    (3.8 s each), four 14.6 s (the card's encoder is then the limit). ``FLOWBOARD_RENDER_PARALLEL`` (1–6) overrides."""
+    raw = os.environ.get("FLOWBOARD_RENDER_PARALLEL", "").strip()
+    if raw.isdigit():
+        return max(1, min(6, int(raw)))
+    cores = os.cpu_count() or 4
+    try:
+        card = _nvenc_available(_ffmpeg())
+    except DubError:
+        card = False
+    if card:  # the card encodes: the processor only decodes and filters
+        return 3 if cores >= 8 else 2
+    return 2 if cores >= 8 else 1  # the processor encodes too (x264 already uses every core): two share it well
+
+
+def _quick_export(job: Job) -> bool:
+    """True for an export that only draws the picture again — nothing heard, read or separated, no Remotion. Several
+    of those run side by side (:func:`render_parallel`); every other job is one at a time (Whisper, the voice and
+    spleeter share the card and the processor)."""
+    if not getattr(job, "_render_only", False) or job.src_path is None or not (job.segments or job.kind == "cut"):
+        return False
+    if job.engine == "remotion":
+        return False
+    if job.mode == "sub":
+        return True
+    try:
+        work = job.work
+        if work is None or not (work / "voice.wav").is_file() or job.voice_key != voice_key(job):
+            return False
+        return not job.keep_bgm or (work / "bgm.wav").is_file()
+    except Exception:  # noqa: BLE001 — a job that cannot be judged takes the careful lane
+        return False
+
+
+def _launch(job: Job, render: bool) -> None:
+    if _LOOP is not None and not _LOOP.is_closed():
+        try:
+            _LOOP.run_in_executor(None, _run_job, job, render)
+            return
+        except RuntimeError:  # the remembered loop's pool is shut down (a job started from a plain thread): a thread then
+            pass
+    # no live loop (tests, or the request loop is gone): a plain thread
+    threading.Thread(target=_run_job, args=(job, render), daemon=True).start()
+
+
 def _pump() -> None:
-    """Start the oldest queued job when nothing is running. Called from the
-    event loop (start / render) and from the worker thread when a job ends."""
+    """Start what can start now, oldest first: one full job at a time (Whisper / the voice / spleeter), and next to
+    it up to :func:`render_parallel` exports that only draw the picture again ("Áp cho cả loạt", the parts of a cut
+    video, "Xuất lại") — those used to wait for each other one by one. Called from the event loop (start / render)
+    and from the worker thread when a job ends."""
     global _LOOP
     try:
         _LOOP = asyncio.get_running_loop()
@@ -2870,31 +2976,35 @@ def _pump() -> None:
         pass  # worker thread: reuse the loop remembered from the request
     if FEEDER is not None and not queued_jobs():
         FEEDER()  # may start_job → _pump again (re-entrant: the queue is no longer empty, so no loop)
+    starting: list[tuple[Job, bool]] = []
     with _QUEUE_LOCK:
-        waiting = queued_jobs()
-        if running_job() is not None or not waiting:
-            for i, j in enumerate(waiting):
-                j.phase = "Chờ đến lượt" if i == 0 else f"Chờ đến lượt ({i} video trước)"
-            return
-        nxt, waiting = waiting[0], waiting[1:]
-        for i, j in enumerate(waiting):
-            j.phase = f"Chờ đến lượt ({i + 1} video trước)"
-        # a part of "✂️ Cắt video" renders even with no lines (a video with no speech, or no Whisper on this machine)
-        render = (bool(nxt.segments) or nxt.kind == "cut") and nxt.src_path is not None and getattr(nxt, "_render_only", False)
-        # Claimed before the thread starts, so a second pump skips it. A re-render
-        # keeps the phase render_job set ("Đang in lại phụ đề" / "Đang render").
-        nxt.status = "rendering" if render else "running"
-        if not render:
-            nxt.phase = "Bắt đầu"
-    persist(nxt)
-    if _LOOP is not None and not _LOOP.is_closed():
-        try:
-            _LOOP.run_in_executor(None, _run_job, nxt, render)
-            return
-        except RuntimeError:  # the remembered loop's pool is shut down (a job started from a plain thread): a thread then
-            pass
-    # no live loop (tests, or the request loop is gone): a plain thread
-    threading.Thread(target=_run_job, args=(nxt, render), daemon=True).start()
+        active = [j for j in JOBS.values() if j.status in ("running", "rendering")]
+        quick_n = sum(1 for j in active if getattr(j, "_quick", False))
+        full = len(active) > quick_n
+        room = render_parallel()
+        still = 0
+        for j in queued_jobs():
+            quick = _quick_export(j)
+            if (quick_n < room) if quick else (not full):
+                # a part of "✂️ Cắt video" renders even with no lines (a video with no speech, or no Whisper here)
+                render = (bool(j.segments) or j.kind == "cut") and j.src_path is not None and getattr(j, "_render_only", False)
+                # Claimed before the thread starts, so a second pump skips it. A re-render
+                # keeps the phase render_job set ("Đang in lại phụ đề" / "Đang render").
+                j.status = "rendering" if render else "running"
+                j._quick = quick  # type: ignore[attr-defined]
+                if not render:
+                    j.phase = "Bắt đầu"
+                if quick:
+                    quick_n += 1
+                else:
+                    full = True
+                starting.append((j, render))
+            else:
+                j.phase = "Chờ đến lượt" if still == 0 else f"Chờ đến lượt ({still} video trước)"
+                still += 1
+    for j, render in starting:
+        persist(j)
+        _launch(j, render)
 
 
 _UNSET: Any = object()
@@ -2946,9 +3056,37 @@ def render_job(job: Job, *, lines: Optional[list[str]], voice: Optional[str], st
     there are (split / merge / add / remove) — it replaces ``lines`` / ``timings`` / ``looks``. Allowed from ``review``,
     ``done`` and ``error`` (after a render failure). ``timings`` = new
     [start, end] per line from the timeline editor; ``sub_lang`` = the language
-    the edited lines are in (the editor re-translates them, see :func:`subtitle_lines`)."""
-    if job.status in ("queued", "running", "rendering"):
-        raise DubError("Video này đang chạy")
+    the edited lines are in (the editor re-translates them, see :func:`subtitle_lines`).
+
+    A video whose export is still waiting or under way takes the new settings too (27/12 — "Áp cho cả loạt" used to
+    skip those, so some videos of the batch kept their old look): one waiting is changed where it waits; one being
+    exported is stopped and exported again with what was asked last. A full job (hearing, translating, reading the
+    voice for the first time) is still refused."""
+    asked = dict(lines=lines, voice=voice, style=style, keep_bgm=keep_bgm, name=name, channel_id=channel_id,
+                 layout=layout, engine=engine, timings=timings, looks=looks, highlights=highlights, mode=mode,
+                 sub_lang=sub_lang, names=names, cues=cues, carried=carried)
+    if job.status not in ("queued", "running", "rendering"):
+        ensure_source(job)  # may fetch the file back from the cloud: never while the queue is held
+    with _QUEUE_LOCK:
+        if job.status in ("queued", "running", "rendering"):
+            if job.status == "running" or not getattr(job, "_render_only", False):
+                raise DubError("Video này đang chạy")
+            if job.status == "rendering":
+                job._again = asked  # type: ignore[attr-defined]
+                job.stop = True
+                job.started_at = time.time()  # the page counts a video as "sent" when this moves
+                return job
+        _queue_render(job, **asked)
+    _pump()
+    return job
+
+
+def _queue_render(job: Job, *, lines: Optional[list[str]], voice: Optional[str], style: Optional[str],
+                  keep_bgm: Optional[bool], name: Optional[str], channel_id: Any, layout: Optional[dict],
+                  engine: Optional[str], timings: Optional[list[list[float]]], looks: Optional[list[Optional[dict]]],
+                  highlights: Optional[dict], mode: Optional[str], sub_lang: Optional[str], names: Optional[list],
+                  cues: Optional[list[dict]], carried: bool) -> None:
+    """:func:`render_job`'s work: the edits onto the job, then the job into the queue (under ``_QUEUE_LOCK``)."""
     ensure_source(job)
     if job.kind == "cut" and (job.src_path is None or not Path(job.src_path).is_file()):
         raise DubError("Không thấy file video của phần này trên máy — cắt lại ở trang ✂️ Cắt video.")
@@ -3006,8 +3144,6 @@ def render_job(job: Job, *, lines: Optional[list[str]], voice: Optional[str], st
     job.started_at = time.time()  # queue order: behind whatever waits already
     job.status, job.phase, job.progress = "queued", "Chờ xuất lại" if quick else "Đang render", 0 if quick else 61
     persist(job)
-    _pump()
-    return job
 
 
 # ── reopen a finished video later ("📂 Mở lại video đã làm") ───────────────

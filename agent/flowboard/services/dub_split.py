@@ -28,7 +28,7 @@ from flowboard.services import dub
 from flowboard.services import media as media_service
 from flowboard.services.llm import run_llm
 from flowboard.services.llm.base import LLMError
-from flowboard.services.video_export import _encode_args, _run
+from flowboard.services.video_export import CPU_ENCODE_ARGS, _run, is_nvenc, tool_encoder
 from flowboard.short_id import generate_unique_short_id
 
 logger = logging.getLogger(__name__)
@@ -260,10 +260,127 @@ def start(job: dub.Job, rows: list[dict[str, Any]]) -> dict[str, Any]:
     return dict(st)
 
 
+class PartCuts:
+    """The parts of one video, cut side by side (``dub.render_parallel()`` at once) and handed out in order — they
+    used to be cut one after another. ``wait(k)`` blocks until part ``k`` is on disk (its error is raised there);
+    ``close(failed)`` ends the run: on a failure / "Dừng" the cuts still running are killed and the files nobody
+    took are removed."""
+
+    def __init__(self, ffmpeg: str, src: Path, rows: list[dict[str, Any]], tag: str, stop: Optional[Any] = None,
+                 copy: bool = False) -> None:
+        """``copy`` = these pieces are only the raw material of an export that follows (a template is put on
+        them): cut by stream copy when the source allows (:func:`copy_ready`) — ``copied`` says which were."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.ids = [uuid.uuid4().hex for _ in rows]
+        self.paths = [media_service.MEDIA_CACHE_DIR / f"{m}.mp4" for m in self.ids]
+        self.copied: set[int] = set()
+        self._abort = threading.Event()
+        self._taken: set[int] = set()
+        copy = copy and copy_ready(src)
+
+        def halt() -> bool:
+            return self._abort.is_set() or bool(stop is not None and stop())
+
+        def one(k: int, row: dict[str, Any], path: Path) -> None:
+            if halt():
+                raise SplitError("Đã dừng theo yêu cầu")
+            if copy and _cut_copy(ffmpeg, src, row["start"], row["end"], path, tag, stop=halt):
+                self.copied.add(k)
+                return
+            _cut(ffmpeg, src, row["start"], row["end"], path, tag, stop=halt)
+
+        self._pool = ThreadPoolExecutor(max_workers=max(1, dub.render_parallel()), thread_name_prefix="cut-part")
+        self._futures = [self._pool.submit(one, k, row, path) for k, (row, path) in enumerate(zip(rows, self.paths))]
+
+    def wait(self, k: int) -> tuple[str, Path]:
+        self._futures[k].result()
+        self._taken.add(k)
+        return self.ids[k], self.paths[k]
+
+    def close(self, failed: bool) -> None:
+        if failed:
+            self._abort.set()
+        self._pool.shutdown(wait=True)
+        if failed:
+            from flowboard.services.proc import remove_soon
+
+            for k, p in enumerate(self.paths):
+                if k not in self._taken:
+                    remove_soon(p)
+
+
+def copy_ready(src: Path) -> bool:
+    """True when ``src`` can be cut by stream copy into a piece every tool here reads: an mp4 / mov with h264
+    video and aac (or no) sound. ``FLOWBOARD_CUT_COPY=0`` turns the copy cut off."""
+    import os
+    import shutil
+
+    if os.environ.get("FLOWBOARD_CUT_COPY", "").strip() == "0" or src.suffix.lower() not in (".mp4", ".mov", ".m4v"):
+        return False
+    probe = shutil.which("ffprobe")
+    if probe is None:
+        return False
+    try:
+        out = subprocess.run([probe, "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "csv=p=0", str(src)],
+                             capture_output=True, timeout=60, text=True,
+                             **({"creationflags": 0x08000000} if os.name == "nt" else {}))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    kinds: dict[str, list[str]] = {}
+    for line in (out.stdout or "").splitlines():
+        name, _, kind = line.strip().partition(",")
+        if kind:
+            kinds.setdefault(kind.strip(), []).append(name.strip())
+    video, audio = kinds.get("video") or [], kinds.get("audio") or []
+    return video[:1] == ["h264"] and (not audio or audio[0] == "aac")
+
+
+def _cut_copy(ffmpeg: str, src: Path, start: float, end: float, dst: Path, tag: str, stop: Optional[Any] = None) -> bool:
+    """The piece [start, end] by STREAM COPY — no encode: a fraction of a second instead of seconds, and no loss.
+    The file starts at the key frame before ``start`` and carries an edit list, so ffmpeg (the export, the
+    filmstrip, Whisper's sound) and browsers play it from ``start`` — measured 27/12 against the exact cut: the
+    same frames, at most one more at the head. A player that ignores edit lists would show the lead-in, so this is
+    only for a piece that is exported again right away (:class:`PartCuts` ``copy``). False = not done (the caller
+    cuts the exact way); "Dừng" raises like :func:`_cut`."""
+    from flowboard.services.proc import Stopped, remove_soon, run_stoppable
+    from flowboard.services.video_export import probe_clip
+
+    want = end - start
+    cmd = [ffmpeg, "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{want:.3f}",
+           "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-metadata", f"comment={tag}", "-movflags", "+faststart", str(dst)]
+    try:
+        proc = run_stoppable(cmd, CUT_TIMEOUT_S, stop or (lambda: False))
+    except Stopped:
+        remove_soon(dst)
+        raise SplitError("Đã dừng theo yêu cầu") from None
+    except (subprocess.TimeoutExpired, OSError):
+        remove_soon(dst)
+        return False
+    info = probe_clip(dst) if proc.returncode == 0 and dst.is_file() else None
+    if info is None or abs(float(info.duration) - want) > 0.35:  # not the piece asked for: the exact way then
+        dst.unlink(missing_ok=True)
+        return False
+    return True
+
+
 def _cut(ffmpeg: str, src: Path, start: float, end: float, dst: Path, tag: str, stop: Optional[Any] = None) -> None:
+    with tool_encoder(ffmpeg) as enc:  # the card while it has room, else the processor
+        err = _cut_once(ffmpeg, src, start, end, dst, tag, stop, enc)
+    if err and is_nvenc(enc) and not (stop is not None and stop()):
+        # parts are cut side by side: a card that refuses one more encode leaves this part to the processor
+        logger.warning("dub_split: the card refused a cut (%s) — encoding on the processor", err[-200:])
+        err = _cut_once(ffmpeg, src, start, end, dst, tag, stop, CPU_ENCODE_ARGS)
+    if err or not dst.is_file() or dst.stat().st_size == 0:
+        raise SplitError(f"ffmpeg cắt lỗi: {err or 'file rỗng'}")
+
+
+def _cut_once(ffmpeg: str, src: Path, start: float, end: float, dst: Path, tag: str, stop: Optional[Any],
+              enc: list[str]) -> Optional[str]:
+    """One ffmpeg cut → None when fine, else its error ("Dừng" / a timeout raise :class:`SplitError`)."""
     # -ss before -i + re-encode: exact to the frame (as VieDub does), and fast to seek on a long video
     cmd = [ffmpeg, "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{end - start:.3f}",
-           "-map", "0:v:0", "-map", "0:a:0?", *_encode_args(ffmpeg), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+           "-map", "0:v:0", "-map", "0:a:0?", *enc, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
            "-metadata", f"comment={tag}", "-movflags", "+faststart", str(dst)]
     if stop is not None:
         # "Dừng" while a part is being cut: ffmpeg is killed at once (not after the part is done)
@@ -277,11 +394,8 @@ def _cut(ffmpeg: str, src: Path, start: float, end: float, dst: Path, tag: str, 
         except subprocess.TimeoutExpired:
             remove_soon(dst)
             raise SplitError(f"ffmpeg cắt quá {CUT_TIMEOUT_S}s") from None
-        err = None if proc.returncode == 0 else ((proc.stderr or b"").decode("utf-8", "replace").strip()[-500:] or f"exit code {proc.returncode}")
-    else:
-        err = _run(cmd, CUT_TIMEOUT_S)
-    if err or not dst.is_file() or dst.stat().st_size == 0:
-        raise SplitError(f"ffmpeg cắt lỗi: {err or 'file rỗng'}")
+        return None if proc.returncode == 0 else ((proc.stderr or b"").decode("utf-8", "replace").strip()[-500:] or f"exit code {proc.returncode}")
+    return _run(cmd, CUT_TIMEOUT_S)
 
 
 def _part_board(job: dub.Job, index: int, total: int, row: dict[str, Any], media_id: str,
@@ -326,21 +440,25 @@ def _run_split(job: dub.Job, src: Path, rows: list[dict[str, Any]]) -> None:
     try:
         ffmpeg = dub._ffmpeg()
         total = len(rows)
-        for i, row in enumerate(rows, 1):
-            st.update(phase=f"Đang cắt phần {i}/{total}", progress=int((i - 1) * 100 / total))
-            media_id = uuid.uuid4().hex
-            dst = media_service.MEDIA_CACHE_DIR / f"{media_id}.mp4"
-            _cut(ffmpeg, src, row["start"], row["end"], dst, dub.output_tag(job))
-            with get_session() as s:
-                s.add(Asset(kind="video", uuid_media_id=media_id, local_path=str(dst), mime="video/mp4"))
-                s.commit()
-            board_id = _part_board(job, i, total, row, media_id, old.get(i))
-            part = {"index": i, "start": row["start"], "end": row["end"], "title": row["title"] or f"{base_name(job)} — Phần {i}/{total}",
-                    "media_id": media_id, "board_id": board_id, "at": time.time()}
-            parts.append(part)
-            st.update(done=i, parts=list(parts))
-            job.parts = list(parts)
-            dub.persist(job)
+        cuts = PartCuts(ffmpeg, src, rows, dub.output_tag(job))  # several parts at once, taken in order below
+        failed = True
+        try:
+            for i, row in enumerate(rows, 1):
+                st.update(phase=f"Đang cắt phần {i}/{total}", progress=int((i - 1) * 100 / total))
+                media_id, dst = cuts.wait(i - 1)
+                with get_session() as s:
+                    s.add(Asset(kind="video", uuid_media_id=media_id, local_path=str(dst), mime="video/mp4"))
+                    s.commit()
+                board_id = _part_board(job, i, total, row, media_id, old.get(i))
+                part = {"index": i, "start": row["start"], "end": row["end"], "title": row["title"] or f"{base_name(job)} — Phần {i}/{total}",
+                        "media_id": media_id, "board_id": board_id, "at": time.time()}
+                parts.append(part)
+                st.update(done=i, parts=list(parts))
+                job.parts = list(parts)
+                dub.persist(job)
+            failed = False
+        finally:
+            cuts.close(failed)
         st.update(status="done", phase=f"Đã cắt {total} video", progress=100)
         if job.board_id:  # the clip keeps the project snapshot (rows + parts) for reopening anywhere
             try:

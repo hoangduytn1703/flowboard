@@ -189,6 +189,59 @@ def _encode_args(ffmpeg: str) -> list[str]:
     return ["-c:v", "libx264", "-preset", "fast", "-crf", "18"]
 
 
+# The encoders of the video tools — a dubbing export, a part cut from a long video, the editor's "Xuất lại" (see
+# ``tool_encoder``). Each makes one finished file that is never joined to others by stream copy, so speed wins.
+# Measured 27/12 (60 s of 720×1280, 9:16 + blurred background + subtitles, Ryzen 7 5800H + RTX 3060): the card at
+# preset p5 9.2 s → p4 4.9 s with the same file size (p3 5.7 s and 10 % bigger, p2 4.6 s and 17 % bigger); the
+# processor at ``fast`` 17.6 s → ``veryfast`` 8.4 s with a smaller file. The clip wizard's join keeps
+# ``_encode_args`` (its pieces are joined by stream copy, so they must all come from one encoder setting).
+#: the processor's encoder (also what an export falls back to when the card refuses one more encode)
+CPU_ENCODE_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+NVENC_QUICK_ARGS = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "19", "-b:v", "0"]
+
+
+def is_nvenc(args: list[str]) -> bool:
+    return "h264_nvenc" in args
+
+
+_card_lock = threading.Lock()
+_card_busy = 0
+
+
+def card_slots() -> int:
+    """Encodes the card takes at one time before the next one goes to the processor (``FLOWBOARD_NVENC_SLOTS``, 0–8).
+    Six = every export and cut of a batch (three of each at once) stays on the card. Sending the third and later
+    ones to the processor was tried and brought nothing (27/12, 6 parts of 60 s cut + exported: 52 s, against
+    32–54 s with all of them on the card — the processor is already busy decoding and filtering for every one),
+    so the simple way stays. A card that refuses one more encode (an old driver allows 2–3) is handled where the
+    encode runs: that one is done again on the processor."""
+    raw = os.environ.get("FLOWBOARD_NVENC_SLOTS", "").strip()
+    return max(0, min(8, int(raw))) if raw.isdigit() else 6
+
+
+class tool_encoder:
+    """``with tool_encoder(ffmpeg) as args:`` — the encoder for one export / cut of the video tools: the card while
+    it has a free slot (:func:`card_slots`), else the processor. Several of them run side by side."""
+
+    def __init__(self, ffmpeg: str) -> None:
+        self.ffmpeg, self.card = ffmpeg, False
+
+    def __enter__(self) -> list[str]:
+        global _card_busy
+        if _nvenc_available(self.ffmpeg):
+            with _card_lock:
+                if _card_busy < card_slots():
+                    _card_busy += 1
+                    self.card = True
+        return list(NVENC_QUICK_ARGS) if self.card else list(CPU_ENCODE_ARGS)
+
+    def __exit__(self, *exc: Any) -> None:
+        global _card_busy
+        if self.card:
+            with _card_lock:
+                _card_busy -= 1
+
+
 def _low_priority_kwargs() -> dict[str, Any]:
     """subprocess options that run a background ffmpeg below normal priority (Windows class / POSIX nice)."""
     import sys

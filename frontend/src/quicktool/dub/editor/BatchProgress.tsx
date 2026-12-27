@@ -74,7 +74,7 @@ export function BatchProgress({ jobs, run, sending, currentId, noun, onStopAll, 
         </div>
         <p className="dx-batch__sum">
           {finished}/{s.rows.length} {noun} xong{s.failed ? ` · ${s.failed} lỗi` : ""}{s.skipped ? ` · ${s.skipped} bỏ qua` : ""}
-          {s.active ? " — xuất lần lượt từng cái. Trình chỉnh sửa tạm khoá tới khi xong; rời trang cũng không sao, việc vẫn chạy." : ""}
+          {s.active ? " — xuất vài video một lúc. Trình chỉnh sửa tạm khoá tới khi xong; rời trang cũng không sao, việc vẫn chạy." : ""}
         </p>
         <ol className="dx-batch__list">
           {s.rows.map((r, i) => (

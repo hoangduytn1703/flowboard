@@ -106,8 +106,11 @@ export function EditPage() {
   async function applyToOthers(look: BatchLook): Promise<number> {
     if (!job) return 0;
     const jobs = await listDubJobsByIds(groupIds);
-    const targets = jobs.filter((j) => j.job_id !== job.job_id && (j.segments.length > 0 || j.kind === "cut") && !isWorking(j));
-    const skipped = jobs.length - 1 - targets.length;
+    // a video whose export is still waiting or under way takes the look too (the agent re-exports it with what was
+    // asked last) — those used to be skipped, so a batch came out half in the old look. Only a video still being
+    // heard / dubbed for the first time ("running") cannot take it yet.
+    const targets = jobs.filter((j) => j.job_id !== job.job_id && (j.segments.length > 0 || j.kind === "cut") && j.status !== "running");
+    let skipped = jobs.length - 1 - targets.length;
     let sent = 0;
     for (const t of targets) {
       try {
@@ -120,10 +123,12 @@ export function EditPage() {
         await renderDub(t.job_id, body);
         sent++;
       } catch (e) {
-        toast.error(`${t.name || t.title || t.job_id}: ${errMessage(e)}`);
+        const msg = errMessage(e);
+        if (/đang chạy/i.test(msg)) skipped++;  // its first dub is not finished: nothing to draw the look on yet
+        else toast.error(`${t.name || t.title || t.job_id}: ${msg}`);
       }
     }
-    if (skipped) toast.warning(`${skipped} video đang xuất hoặc chưa sẵn sàng — bỏ qua, áp lại sau.`);
+    if (skipped) toast.warning(`${skipped} video còn đang lồng tiếng / nghe lời lần đầu nên chưa áp được — chờ xong rồi bấm “Áp cho cả loạt” lại.`, { duration: 9000 });
     announceRunning();
     void listDubJobsByIds(groupIds).then((js) => setGroup((g) => g.map((x) => js.find((y) => y.job_id === x.job_id) ?? x))).catch(() => undefined);
     return sent;

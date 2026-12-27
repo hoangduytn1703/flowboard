@@ -1057,27 +1057,53 @@ def _cut_all(s: Session, rows: list[dict[str, Any]], *, base: int) -> None:
     parts: list[dict[str, Any]] = []
     total = len(rows)
     name = (s.title or "Video").strip()[:60]
-    for i, row in enumerate(rows, 1):
-        _set(s, f"Đang cắt video {i}/{total}", base + (100 - base) * (i - 1) / total)
-        media_id = uuid.uuid4().hex
-        dst = media_service.MEDIA_CACHE_DIR / f"{media_id}.mp4"
-        dub_split._cut(ffmpeg, src, row["start"], row["end"], dst, f"{TAG_PREFIX}{s.id}", stop=lambda: s.stop)
-        with get_session() as db:
-            db.add(Asset(kind="video", uuid_media_id=media_id, local_path=str(dst), mime="video/mp4"))
-            db.commit()
-        title = row.get("title") or (f"{name} — Phần {i}/{total}" if total > 1 else name)
-        job = _part_job(s, i, total, row, title, media_id, dst, old.get(i))
-        if needs_render(job):
-            # the piece is raw: render it in its look now (the dubbing queue, one at a time) so it comes out finished
-            try:
-                dub.render_job(job, lines=None, voice=None, style=None, keep_bgm=None, name=None)
-            except dub.DubError as exc:
-                job.error = f"Chưa áp được kiểu đã chỉnh — mở trình chỉnh sửa, bấm Xuất lại video ({exc})"
-                dub.persist(job)
-        parts.append({"index": i, "start": row["start"], "end": row["end"], "title": title, "subtitle": row.get("subtitle", ""), "job_id": job.id,
-                      "board_id": job.board_id, "media_id": media_id, "at": time.time()})
-        s.parts = parts + [p for k, p in sorted(old.items()) if k > i]
-        persist(s)
+    # the parts are cut side by side (dub.render_parallel() at once) and taken in order here; a part that has a look
+    # goes straight into the export queue, where several are drawn at once too — a cut with a template used to be
+    # 2 × N encodes one after another
+    # With a template (or parts cut again, which keep their look) the raw piece is only what the export reads: it is
+    # cut by stream copy when the source allows — a fraction of a second, and each frame is encoded once instead of
+    # twice (the card's encoder was the limit of "cut + export"). A piece that turns out to BE the finished video
+    # (nothing to put on it, Remotion, the export refused) is cut again the exact way below.
+    tag = f"{TAG_PREFIX}{s.id}"
+    cuts = dub_split.PartCuts(ffmpeg, src, rows, tag, stop=lambda: s.stop, copy=bool(s.look or old))
+    failed = True
+    try:
+        for i, row in enumerate(rows, 1):
+            _set(s, f"Đang cắt video {i}/{total}", base + (100 - base) * (i - 1) / total)
+            media_id, dst = cuts.wait(i - 1)
+            with get_session() as db:
+                db.add(Asset(kind="video", uuid_media_id=media_id, local_path=str(dst), mime="video/mp4"))
+                db.commit()
+            title = row.get("title") or (f"{name} — Phần {i}/{total}" if total > 1 else name)
+            job = _part_job(s, i, total, row, title, media_id, dst, old.get(i))
+            copied = (i - 1) in cuts.copied
+
+            def exact() -> None:  # the copy-cut piece replaced by the frame-exact encode (same file, same media id)
+                dub_split._cut(ffmpeg, src, row["start"], row["end"], dst, tag, stop=lambda: s.stop)
+                info = probe_clip(dst)
+                if info is not None:
+                    job.duration_s = float(info.duration)
+                    dub.persist(job)
+
+            render = needs_render(job)
+            if copied and not (render and job.engine != "remotion"):
+                exact()
+            if render:
+                # the piece is raw: render it in its look now (the export queue) so it comes out finished
+                try:
+                    dub.render_job(job, lines=None, voice=None, style=None, keep_bgm=None, name=None)
+                except dub.DubError as exc:
+                    if copied and job.engine != "remotion":
+                        exact()
+                    job.error = f"Chưa áp được kiểu đã chỉnh — mở trình chỉnh sửa, bấm Xuất lại video ({exc})"
+                    dub.persist(job)
+            parts.append({"index": i, "start": row["start"], "end": row["end"], "title": title, "subtitle": row.get("subtitle", ""), "job_id": job.id,
+                          "board_id": job.board_id, "media_id": media_id, "at": time.time()})
+            s.parts = parts + [p for k, p in sorted(old.items()) if k > i]
+            persist(s)
+        failed = False
+    finally:
+        cuts.close(failed)
     s.parts = parts  # parts past the new count keep their clips (the seller may have edited them), not listed here
     if s.adjust == {}:  # "back to untouched" was put on every part: nothing left to remember
         s.adjust = None
