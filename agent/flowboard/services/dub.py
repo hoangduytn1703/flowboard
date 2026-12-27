@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -1349,7 +1350,7 @@ def _download(job: Job) -> Path:
     media_id = uuid.uuid4().hex
     try:
         path, title = fetch_video(job.url or "", media_id, media_service.MEDIA_CACHE_DIR, max_duration_s=MAX_DURATION_S,
-                                  stop=lambda: job.stop)
+                                  stop=lambda: job.stop, on_retry=lambda _n, note: _set(job, note, job.progress))
     except FetchError as exc:
         if job.stop:
             raise DubError("Đã dừng theo yêu cầu") from exc
@@ -1965,8 +1966,6 @@ def _voice_pieces(job: Job) -> list[tuple[float, Path, float]]:
         return seg.start, wav, tts._probe_duration(wav) or (natural / factor)
 
     _set(job, f"Đang khớp độ dài {len(spoken)} câu giọng đọc", 80)
-    from concurrent.futures import ThreadPoolExecutor
-
     with ThreadPoolExecutor(max_workers=CONVERT_PARALLEL) as pool:
         pieces.extend(pool.map(fit, range(len(spoken))))
     job.voice_fit = [fitted[k] for k in sorted(fitted)]
@@ -2631,6 +2630,62 @@ def _save_board(job: Job) -> int:
         return int(board.id)
 
 
+#: raw pieces put right one at a time, behind the exports
+_PIECES = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cut-piece")
+
+
+def _settle_piece(job: Job) -> None:
+    """A cut part whose first export failed, was stopped or never ran keeps its raw piece as the clip's video. That
+    piece may have been cut by stream copy (video_cut ``_cut_all``: a player that ignores edit lists shows some extra
+    seconds before it) — cut it again the exact way, in the background, same file and media id."""
+    if job.kind == "cut" and job.cut.get("copied") and job.status == "error" and job.media_id == job.source_media_id:
+        _PIECES.submit(_exact_piece, job)
+
+
+def _exact_piece(job: Job) -> None:
+    from flowboard.services import dub_split, file_store, video_cut
+
+    def busy() -> bool:  # exported again meanwhile: that export reads the piece, and replaces it as the clip's video
+        return job.status in ("queued", "running", "rendering") or job.media_id != job.source_media_id
+
+    tmp: Optional[Path] = None
+    try:
+        cut, dst = job.cut, job.src_path
+        src = media_service.local_file(str(cut.get("from_media_id") or ""))
+        if src is None or dst is None or job.work is None or busy() or not cut.get("copied"):
+            return
+        tmp = job.work / "exact.mp4"
+        dub_split._cut(_ffmpeg(), src, float(cut["start"]), float(cut["end"]), tmp,
+                       f"{video_cut.TAG_PREFIX}{cut.get('session_id')}", stop=busy)
+        for _ in range(20):
+            with _QUEUE_LOCK:  # no export can start on the piece while it is swapped
+                if busy() or not dst.is_file():  # (or the clip was deleted)
+                    return
+                try:
+                    os.replace(tmp, dst)
+                    break
+                except PermissionError:  # Windows: a page is playing the file right now
+                    pass
+            time.sleep(0.5)
+        else:
+            return
+        info = probe_clip(dst)
+        if info is not None:
+            job.duration_s = float(info.duration)
+        job.cut.pop("copied", None)
+        persist(job)
+        file_store.requeue(dst)
+    except Exception:  # noqa: BLE001 — the piece stays as it was; exporting again still works
+        if not busy():
+            logger.exception("dub: could not cut the piece of job %s again", job.id)
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _run_job(job: Job, render: bool) -> None:
     try:
         if render and (job.segments or job.kind == "cut") and job.src_path is not None:
@@ -2673,6 +2728,7 @@ def _run_job(job: Job, render: bool) -> None:
                 job.status, job.error = "error", str(exc)
         if not requeued:
             persist(job)
+            _settle_piece(job)
         _pump()
 
 
@@ -2732,6 +2788,7 @@ def _load_jobs() -> None:
             if jid in JOBS:
                 continue
             JOBS[jid] = _job_from_dict(d, meta.parent, meta.stat().st_mtime)
+            _settle_piece(JOBS[jid])
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.warning("dub: skipped %s: %s", meta, exc)
 
@@ -2868,6 +2925,7 @@ def _drop_queued(job: Job) -> bool:
         job.status, job.error, job.phase = "error", STOPPED, "Đã dừng"
         job._render_only = False  # type: ignore[attr-defined]
     persist(job)
+    _settle_piece(job)
     return True
 
 

@@ -148,7 +148,7 @@ def test_picked_videos_download_and_go_on_as_files(client, listed, monkeypatch):
     vids = client.get("/api/grab/videos").json()
     good, bad = vids[0]["id"], vids[1]["id"]
 
-    def fake_fetch(url, media_id, out_dir, *, max_duration_s=None, stop=None):
+    def fake_fetch(url, media_id, out_dir, *, max_duration_s=None, stop=None, on_retry=None):
         if url.endswith("videos1"):
             raise video_fetch.FetchError("video dài hơn 60 phút")
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -201,7 +201,7 @@ def test_a_download_stops_when_asked(client, listed, monkeypatch):
     _scan_done(cid)
     vid = client.get("/api/grab/videos").json()[0]["id"]
 
-    def slow_fetch(url, media_id, out_dir, *, max_duration_s=None, stop=None):
+    def slow_fetch(url, media_id, out_dir, *, max_duration_s=None, stop=None, on_retry=None):
         end = time.time() + 10
         while time.time() < end:
             if stop():

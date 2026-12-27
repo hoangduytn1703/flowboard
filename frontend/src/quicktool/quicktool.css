@@ -1607,10 +1607,15 @@
   animation: qt-pagestate-in 220ms ease-out both;
 }
 .qt-pagestate--compact { min-height: 260px; }
+/* alone on the page: it takes all the height that is left, so it stands in the middle instead of at 58 % of it */
+.qt-content > .qt-pagestate,
+.qt-content > .qt-home:has(> .qt-pagestate:only-child),
+.qt-home > .qt-pagestate:only-child { flex: 1 0 auto; }
 .qt-pagestate--hidden { visibility: hidden; }
 @keyframes qt-pagestate-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
-.qt-pagestate__loader { position: relative; width: 52px; height: 52px; }
+.qt-pagestate__loader { position: relative; display: grid; place-items: center; width: 92px; height: 92px; }
+.qt-pagestate--compact .qt-pagestate__loader { width: 60px; height: 60px; }
 .qt-pagestate__ring {
   position: absolute;
   inset: 0;
@@ -1620,15 +1625,15 @@
   mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px));
   animation: qt-spin 0.9s linear infinite;
 }
-.qt-pagestate__core {
-  position: absolute;
-  inset: 17px;
-  border-radius: 50%;
-  background: #ff6a2b;
-  box-shadow: 0 0 18px rgba(255, 106, 43, 0.55);
-  animation: qt-pagestate-pulse 1.4s ease-in-out infinite;
+.qt-pagestate__logo {
+  width: 50%;
+  height: 50%;
+  object-fit: contain;
+  border-radius: 24%;
+  box-shadow: 0 6px 26px rgba(255, 106, 43, 0.35);
+  animation: qt-pagestate-pulse 1.8s ease-in-out infinite;
 }
-@keyframes qt-pagestate-pulse { 0%, 100% { transform: scale(0.6); opacity: 0.55; } 50% { transform: scale(1); opacity: 1; } }
+@keyframes qt-pagestate-pulse { 0%, 100% { transform: scale(0.94); } 50% { transform: scale(1.04); } }
 .qt-pagestate__text { margin: 0; font-size: 16px; color: var(--muted); letter-spacing: 0.01em; }
 
 .qt-pagestate__icon {
@@ -1647,7 +1652,7 @@
 .qt-pagestate__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 6px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .qt-pagestate, .qt-pagestate__ring, .qt-pagestate__core { animation: none; }
+  .qt-pagestate, .qt-pagestate__ring, .qt-pagestate__logo { animation: none; }
 }
 
 /* step 2: "Viết lại kịch bản theo sản phẩm" box */

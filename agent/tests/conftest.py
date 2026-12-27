@@ -95,6 +95,14 @@ def _no_image_submit_cadence(monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_download_retry_wait(monkeypatch):
+    """A refused download is tried again after a few seconds; tests do not wait for it."""
+    from flowboard.services import video_fetch
+    monkeypatch.setattr(video_fetch, "RETRY_WAIT_S", 0.0)
+    yield
+
+
 @pytest.fixture
 def client():
     return TestClient(app)

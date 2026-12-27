@@ -32,7 +32,7 @@ from sqlmodel import select
 
 from flowboard.db import get_session
 from flowboard.db.models import Asset, Board
-from flowboard.services import dub, dub_names, dub_split
+from flowboard.services import dub, dub_names, dub_split, file_store
 from flowboard.services import media as media_service
 from flowboard.services.llm import run_llm
 from flowboard.services.llm.base import LLMError
@@ -559,7 +559,7 @@ def _prepare(s: Session) -> None:
         media_id = uuid.uuid4().hex
         try:
             path, title = fetch_video(s.url, media_id, media_service.MEDIA_CACHE_DIR, max_duration_s=MAX_DURATION_S,
-                                      stop=lambda: s.stop)
+                                      stop=lambda: s.stop, on_retry=lambda _n, note: _set(s, note, 3))
         except FetchError as exc:
             if s.stop:
                 raise CutError("Đã dừng theo yêu cầu") from exc
@@ -1126,11 +1126,17 @@ def _cut_all(s: Session, rows: list[dict[str, Any]], *, base: int) -> None:
                 info = probe_clip(dst)
                 if info is not None:
                     job.duration_s = float(info.duration)
-                    dub.persist(job)
+                job.cut.pop("copied", None)
+                dub.persist(job)
+                file_store.requeue(dst)  # the bucket may hold the copy-cut bytes already
 
             render = needs_render(job)
             if copied and not (render and job.engine != "remotion"):
                 exact()
+            elif copied:
+                # remembered until its first export comes out: one that fails or is stopped leaves this raw piece as
+                # the clip's video, and dub._settle_piece then cuts it again the exact way
+                job.cut["copied"] = True
             if render:
                 # the piece is raw: render it in its look now (the export queue) so it comes out finished
                 try:

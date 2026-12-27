@@ -14,7 +14,6 @@ def ready(client, listed, monkeypatch):  # noqa: F811
     monkeypatch.setattr(dub, "status", lambda: {"available": True, "whisper": True, "separate": True, "ytdlp": True, "root": "x"})
     started = []
     monkeypatch.setattr(dub, "_run_job", lambda j, render: started.append(j.id))  # jobs never finish by themselves
-    monkeypatch.setattr(grab, "DOWNLOAD_RETRY_WAIT_S", 0.0)
     grab_dub.ITEMS.clear()
     dub.JOBS.clear()
     cid = client.post("/api/grab/channels", json={"url": "https://www.tiktok.com/@kenh"}).json()["id"]
@@ -46,7 +45,7 @@ def test_one_click_downloads_then_dubs_and_a_bad_video_holds_nobody(ready, monke
     client, vids, started = ready
     a, b, c = vids[0], vids[1], vids[2]
     fake, seen = _fetch(fail_first=(a["url"][-7:],), never=(b["url"][-7:],))
-    monkeypatch.setattr(video_fetch, "fetch_video", fake)
+    monkeypatch.setattr(video_fetch, "_fetch_once", fake)
     assert client.post("/api/grab/dub", json={"ids": [a["id"]], "voice": "khong-co"}).status_code == 400
     r = client.post("/api/grab/dub", json={"ids": [a["id"], b["id"], c["id"]], "mode": "sub", "sub_lang": "orig"})
     assert r.status_code == 200 and r.json() == {"queued": 3, "skipped": 0}
@@ -85,7 +84,7 @@ def test_one_click_downloads_then_dubs_and_a_bad_video_holds_nobody(ready, monke
 def test_a_full_dubbing_queue_makes_the_video_wait_not_fail(ready, monkeypatch):
     client, vids, _started = ready
     fake, _seen = _fetch()
-    monkeypatch.setattr(video_fetch, "fetch_video", fake)
+    monkeypatch.setattr(video_fetch, "_fetch_once", fake)
     monkeypatch.setattr(dub, "MAX_QUEUE", 1)
     ids = [v["id"] for v in vids[:3]]
     client.post("/api/grab/dub", json={"ids": ids})
@@ -103,8 +102,6 @@ def test_a_full_dubbing_queue_makes_the_video_wait_not_fail(ready, monkeypatch):
 def test_states_names_and_the_plan_rule():
     assert grab._tool_state("error", dub.NO_SPEECH) == "nospeech"
     assert grab._tool_state("error", "Đã dừng theo yêu cầu") == "stopped" and grab._tool_state("error", "x") == "error"
-    assert grab.passing_failure("Không tải được: Douyin không trả dữ liệu")
-    assert not grab.passing_failure("Không tải được: video dài hơn 60 phút") and not grab.passing_failure(grab.STOPPED)
     assert plans.feature_for("POST", "/api/grab/dub") == ("dub",) and plans.feature_for("POST", "/api/grab/dub/stop") == ("dub",)
     # a Chinese caption is translated from Chinese even when Whisper heard "en" in the music
     job = dub.Job(id="t", url=None, source_media_id="m", voice=tts.DEFAULT_VOICE, keep_bgm=False, style="box_yellow")

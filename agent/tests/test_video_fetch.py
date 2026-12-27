@@ -77,6 +77,32 @@ def test_fetch_video_uses_douyin_then_falls_back_to_ytdlp(monkeypatch, tmp_path)
         vf.fetch_video("https://example.com/v.mp4", "m5", tmp_path)
 
 
+def test_a_refused_download_is_tried_again_and_a_lasting_error_is_not(monkeypatch, tmp_path):
+    answers, notes = [], []
+
+    def once(url, media_id, out_dir, *, max_duration_s=None, stop=None):
+        a = answers.pop(0)
+        if isinstance(a, str):
+            raise vf.FetchError(a)
+        return out_dir / f"{media_id}.mp4", "ok"
+
+    monkeypatch.setattr(vf, "_fetch_once", once)
+    refused = "yt-dlp: ERROR: unable to download video data: HTTP Error 403: Forbidden"
+    answers[:] = [refused, refused, None]
+    assert vf.fetch_video("https://youtu.be/x", "r1", tmp_path, on_retry=lambda n, note: notes.append((n, note)))[1] == "ok"
+    assert notes == [(2, "YouTube từ chối, đang thử lại (2/3)"), (3, "YouTube từ chối, đang thử lại (3/3)")]
+    answers[:] = [refused, refused, refused]
+    with pytest.raises(vf.FetchError, match="YouTube đang từ chối.*3 lần"):
+        vf.fetch_video("https://youtu.be/x", "r2", tmp_path)
+    for lasting in ("yt-dlp: ERROR: [youtube] x: Private video", "yt-dlp: video dài hơn 60 phút", "yt-dlp: ERROR: Video unavailable"):
+        answers[:] = [lasting, None]
+        with pytest.raises(vf.FetchError):
+            vf.fetch_video("https://youtu.be/x", "r3", tmp_path)
+        assert answers == [None]  # not asked again
+    assert vf.passing_failure("Douyin: Douyin không trả dữ liệu: video đã xoá, riêng tư, hoặc cần đăng nhập")
+    assert not vf.passing_failure(vf.STOPPED)
+
+
 def test_douyin_compilation_is_refused_before_downloading(monkeypatch, tmp_path):
     monkeypatch.setattr(vf, "douyin_info", lambda url: {"id": "1", "title": "合集", "duration": 3329.4, "direct_url": "https://cdn/x.mp4"})
 

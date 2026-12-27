@@ -11,6 +11,7 @@ import {
 import { AdjustPane, TextPane } from "./TextPane";
 import { TickRange } from "../../../components/TickRange";
 import { BatchProgress, batchSummary, type BatchRun } from "./BatchProgress";
+import { ExportCover } from "./ExportCover";
 import { FormatBar, sourceBoxToFrame } from "./FormatBar";
 import { platformOf, type PlatformKey } from "./platforms";
 import { LookPresets } from "./LookPresets";
@@ -238,6 +239,11 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
   const working = ["queued", "running", "rendering"].includes(job.status);
   const batchBusy = applyingAll || batch !== null;
   const readOnly = working || exporting || batchBusy;
+  // the export's progress in the middle of the window; "Ẩn" puts it away until the next export
+  const [coverHidden, setCoverHidden] = useState(false);
+  useEffect(() => { if (!working && !exporting) setCoverHidden(false); }, [working, exporting]);
+  const covered = (working || exporting) && !batchBusy && !coverHidden;
+  const stopExport = () => stopDub(job.job_id).then(onJob, (e) => { toast.error(errMessage(e)); throw e; });
   // a part of "✂️ Cắt video": no voice-over, its own sound, subtitles optional
   const isCut = job.kind === "cut";
 
@@ -797,6 +803,9 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
   const total = duration || job.duration_s;
   const selCue = sel?.kind === "cue" && doc.cues[sel.i] ? sel.i : null;
   const canSplit = activeCue !== null && time - doc.cues[activeCue].start >= MIN_SLOT && doc.cues[activeCue].end - time >= MIN_SLOT;
+  // every wording the button can take: it is as wide as the longest from the start, so an edit never pushes the
+  // buttons beside it away from under the mouse ("⇪ Áp cho cả loạt" was missed that way)
+  const exportLabels = neverRendered ? ["🎬 Render video"] : ["✓ Đã xuất", `✓ Xuất lại video${isCut || subOnly ? " (nhanh)" : " (đọc lại giọng)"}`];
   const exportLabel = exporting ? "Đang gửi…" : neverRendered ? "🎬 Render video" : dirty ? `✓ Xuất lại video${needVoice ? " (đọc lại giọng)" : " (nhanh)"}` : "✓ Đã xuất";
 
   return (
@@ -827,11 +836,13 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
         <div className="dx__state">
           {batch ? (
             <span className="dx__dirty">⇪ Đang áp cho cả loạt — {batchSummary(siblings, batch, applyingAll).percent}%</span>
+          ) : covered ? (
+            <span className="dx__dirty">Đang xuất video…</span>
           ) : working ? (
             <>
               <div className="qt-dub__bar"><span style={{ width: `${job.status === "queued" ? 0 : job.progress}%` }} /></div>
               <span>{job.stopping ? "Đang dừng…" : job.status === "queued" ? job.phase : `${job.phase}… ${job.progress}%`}</span>
-              <StopButton stopping={job.stopping} onStop={() => stopDub(job.job_id).then(onJob, (e) => { toast.error(errMessage(e)); throw e; })} />
+              <StopButton stopping={job.stopping} onStop={stopExport} />
             </>
           ) : job.status === "error" ? (
             <span className="dx__err" title={job.error}>⚠ Lần xuất trước lỗi: {job.error}</span>
@@ -882,12 +893,18 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
                     onClick={() => void setSubLang("vi", true)}>{langBusy ? "Đang dịch sang tiếng Việt…" : "🌐 Dịch sang tiếng Việt"}</button>
           ) : (
             <button type="button" className="qt-btn qt-btn--accent" disabled={readOnly || langBusy || (!dirty && !neverRendered)}
-                    onClick={() => void exportNow()}>{langBusy ? "Đang dịch…" : exportLabel}</button>
+                    onClick={() => void exportNow()}>
+              <span className="dx__steady">
+                {exportLabels.map((x) => <span key={x} className="dx__ghost" aria-hidden="true">{x}</span>)}
+                <span>{langBusy ? "Đang dịch…" : exportLabel}</span>
+              </span>
+            </button>
           )}
         </div>
       </div>
 
       <div className="dx__work">
+      {covered && <ExportCover job={job} sending={exporting && !working} onStop={stopExport} onHide={() => setCoverHidden(true)} />}
       {batch && (
         <BatchProgress jobs={siblings} run={batch} sending={applyingAll} currentId={job.job_id} noun={isCut ? "video" : "clip"}
                        onStopAll={() => {
@@ -904,7 +921,7 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
                          setBatch(null);
                        }} />
       )}
-      <div className="dx__main" aria-hidden={batch ? true : undefined}>
+      <div className="dx__main" aria-hidden={batch || covered ? true : undefined}>
         {/* tools: what goes on the video */}
         <aside className="dx-side dx-side--left">
           <div className="dx-side__tabs" role="tablist" aria-label="Công cụ">

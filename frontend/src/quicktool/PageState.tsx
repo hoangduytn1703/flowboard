@@ -4,7 +4,8 @@ import { useEffect, useState, type ReactNode } from "react";
 const SHOW_AFTER_MS = 150;
 
 /**
- * Whole-page loading state, centred in the page: a ring spinner and a line
+ * Whole-page loading state, in the middle of the page (of the whole window in the
+ * video editor, which has no menu): the app's mark inside a turning ring and a line
  * of text. Used where a page has nothing to show until its list arrives.
  */
 export function PageLoading({ text = "Đang tải…", compact = false }: { text?: string; compact?: boolean }) {
@@ -18,7 +19,7 @@ export function PageLoading({ text = "Đang tải…", compact = false }: { text
          role="status" aria-live="polite">
       <div className="qt-pagestate__loader" aria-hidden="true">
         <span className="qt-pagestate__ring" />
-        <span className="qt-pagestate__core" />
+        <img className="qt-pagestate__logo" src="/dflow-logo.png" alt="" />
       </div>
       <p className="qt-pagestate__text">{text}</p>
     </div>

@@ -769,19 +769,6 @@ class Download:
     tries: int = 1
 
 
-#: a download is tried this many times before it counts as failed (the site's passing refusals)
-DOWNLOAD_TRIES = 3
-DOWNLOAD_RETRY_WAIT_S = 4.0
-_PERMANENT = ("dài hơn", "đổi tài khoản", "bị xoá khỏi danh sách", "riêng tư", "không hỗ trợ")
-
-
-def passing_failure(error: str) -> bool:
-    """A download error worth another try (the site did not answer, the network dropped) — not a video that is
-    too long, gone, or from another account."""
-    low = (error or "").lower()
-    return error != STOPPED and not any(p in low for p in _PERMANENT)
-
-
 DOWNLOADS: dict[tuple[str, int], Download] = {}
 _DL_POOL = ThreadPoolExecutor(max_workers=DOWNLOAD_PARALLEL, thread_name_prefix="grab-dl")
 #: the batch the badge counts: reset when nothing is left running
@@ -833,20 +820,7 @@ def _download(d: Download) -> None:
         if d.stop:
             raise GrabError(STOPPED)
         d.status = "running"
-        for attempt in range(DOWNLOAD_TRIES):
-            try:
-                _download_now(d)
-                break
-            except GrabError as exc:
-                # Douyin answers "no data" now and then for a video that downloads a moment later: tried again
-                if d.stop or attempt == DOWNLOAD_TRIES - 1 or not passing_failure(str(exc)):
-                    raise
-                logger.info("channel_grab: download %s failed (%s) — try %d/%d", d.video_id, exc, attempt + 2, DOWNLOAD_TRIES)
-                d.tries = attempt + 2
-                for _ in range(int(DOWNLOAD_RETRY_WAIT_S * (attempt + 1) / 0.2)):
-                    if d.stop:
-                        raise GrabError(STOPPED) from exc
-                    time.sleep(0.2)
+        _download_now(d)  # a passing refusal is tried again inside video_fetch.fetch_video
         d.status = "done"
         batch["done"] += 1
     except GrabError as exc:
@@ -888,7 +862,8 @@ def _download_now(d: Download) -> None:
     media_id = uuid.uuid4().hex
     out_dir = media_service.MEDIA_CACHE_DIR
     try:
-        path, title = fetch_video(url, media_id, out_dir, max_duration_s=MAX_DURATION_S, stop=lambda: d.stop)
+        path, title = fetch_video(url, media_id, out_dir, max_duration_s=MAX_DURATION_S, stop=lambda: d.stop,
+                                  on_retry=lambda n, _note: setattr(d, "tries", n))
     except FetchError as exc:
         raise GrabError(STOPPED if d.stop else f"Không tải được: {exc}") from exc
     if d.owner != _owner():  # the account changed while it downloaded: the file is not this account's

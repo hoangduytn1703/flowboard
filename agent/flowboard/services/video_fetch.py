@@ -188,21 +188,104 @@ def download_direct(url: str, dest: Path, *, referer: str = "https://www.douyin.
 STOPPED = "Đã dừng theo yêu cầu"
 
 
+#: a download is tried this many times before it counts as failed: YouTube answers "HTTP Error 403" now and then for a
+#: video that downloads a moment later (27/12), Douyin says "no data" the same way. Each try is a new run, so it asks
+#: the site for a fresh video address.
+TRIES = 3
+#: the wait before the second try; twice as long before the third
+RETRY_WAIT_S = 4.0
+#: errors another try cannot change
+_PERMANENT = (
+    "dài hơn", "tối đa", "riêng tư", "không hỗ trợ", "không phải video", "bài ảnh", "tải quá", "không chạy được yt-dlp",
+    "private video", "video is private", "unavailable", "not available", "no longer available", "has been removed",
+    "terminated", "sign in to confirm", "members-only", "join this channel", "unsupported url", "premieres in",
+    "live event will begin", "error 404", "error 410", "no space left",
+)
+_REFUSED = ("error 403", "forbidden", "error 429", "too many requests")
+_NETWORK = ("timed out", "connection", "getaddrinfo", "name resolution", "incompleteread", "eof occurred")
+_SITES = (("youtu", "YouTube"), ("douyin", "Douyin"), ("tiktok", "TikTok"), ("bilibili", "Bilibili"), ("b23.tv", "Bilibili"),
+          ("instagram", "Instagram"), ("facebook", "Facebook"), ("fb.watch", "Facebook"))
+
+
+def passing_failure(error: str) -> bool:
+    """A download error worth another try (the site refused this once, the network dropped) — not a video that is too
+    long, private or gone, and not a stop."""
+    if error == STOPPED:
+        return False
+    low = (error or "").lower()
+    if "không trả dữ liệu" in low:  # Douyin's passing "no data" (the sentence also names the lasting reasons)
+        return True
+    return not any(p in low for p in _PERMANENT)
+
+
+def _site(url: str) -> str:
+    host = (httpx.URL(url).host or "").lower()
+    return next((name for key, name in _SITES if key in host), "Trang video")
+
+
+def _gave_up(url: str, error: str) -> str:
+    """What the seller reads after the last try: the usual two reasons in plain words, anything else as it came."""
+    low = error.lower()
+    if any(m in low for m in _REFUSED):
+        return f"{_site(url)} đang từ chối cho tải video này (đã thử {TRIES} lần). Đợi vài phút rồi bấm làm lại."
+    if any(m in low for m in _NETWORK):
+        return f"mạng chập chờn khi tải từ {_site(url)} (đã thử {TRIES} lần). Kiểm tra mạng rồi bấm làm lại."
+    return error
+
+
 def fetch_video(text: str, media_id: str, out_dir: Path, *, max_duration_s: Optional[float] = None,
-                stop: Optional[Any] = None) -> tuple[Path, str]:
+                stop: Optional[Any] = None, on_retry: Optional[Any] = None) -> tuple[Path, str]:
     """Download the video linked in ``text`` as ``out_dir/<media_id>.mp4``. ``stop()`` turning true ends the
-    download at once (:class:`FetchError` saying :data:`STOPPED`).
-    Returns ``(path, title)``; raises :class:`FetchError`. Douyin tells the
-    duration before the download, so an over-long video (``max_duration_s``)
-    is refused without fetching it."""
+    download at once (:class:`FetchError` saying :data:`STOPPED`), also while it waits to try again.
+    Returns ``(path, title)``; raises :class:`FetchError`. A passing failure is tried again (:data:`TRIES`);
+    ``on_retry(n, note)`` hears about it before try ``n`` — ``note`` is what the page shows meanwhile."""
     url = extract_url(text)
     if not url:
         raise FetchError("Không thấy link (http/https) trong nội dung đã dán")
-    from flowboard.routes.reference_video import _host_allowed, _run_ytdlp
+    from flowboard.routes.reference_video import _host_allowed
 
     if not _host_allowed(url):
         raise FetchError("Link phải là TikTok, Douyin, YouTube, Bilibili, Instagram, Facebook hoặc X")
     out_dir.mkdir(parents=True, exist_ok=True)
+    attempt = 1
+    while True:
+        try:
+            return _fetch_once(url, media_id, out_dir, max_duration_s=max_duration_s, stop=stop)
+        except FetchError as exc:
+            error = STOPPED if stop is not None and stop() else str(exc)
+            if attempt >= TRIES or not passing_failure(error):
+                _drop_partial(out_dir, media_id)
+                if attempt >= TRIES:
+                    logger.warning("video_fetch: gave up on %s after %d tries: %s", url[:80], attempt, error)
+                    error = _gave_up(url, error)
+                raise FetchError(error) from exc
+        attempt += 1
+        refused = any(m in error.lower() for m in _REFUSED)
+        logger.info("video_fetch: %s failed (%s) — try %d/%d", url[:80], error, attempt, TRIES)
+        if on_retry is not None:
+            on_retry(attempt, f"{_site(url) + ' từ chối' if refused else 'Tải chưa được'}, đang thử lại ({attempt}/{TRIES})")
+        until = time.monotonic() + RETRY_WAIT_S * (attempt - 1)
+        while time.monotonic() < until:
+            if stop is not None and stop():
+                _drop_partial(out_dir, media_id)
+                raise FetchError(STOPPED)
+            time.sleep(0.2)
+
+
+def _drop_partial(out_dir: Path, media_id: str) -> None:
+    """The pieces a failed download left behind (yt-dlp keeps them so the next try can go on from there)."""
+    from flowboard.services.proc import remove_soon
+
+    for part in out_dir.glob(f"{media_id}.*"):
+        remove_soon(part)
+
+
+def _fetch_once(url: str, media_id: str, out_dir: Path, *, max_duration_s: Optional[float] = None,
+                stop: Optional[Any] = None) -> tuple[Path, str]:
+    """One try of :func:`fetch_video`. Douyin tells the duration before the download, so an over-long video
+    (``max_duration_s``) is refused without fetching it."""
+    from flowboard.routes.reference_video import _run_ytdlp
+
     errors: list[str] = []
     if is_douyin(url):
         try:

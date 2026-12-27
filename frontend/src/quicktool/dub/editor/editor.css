@@ -10,6 +10,10 @@
 /* ── top bar ── */
 .dx__top { display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; min-width: 0; }
 .dx__top > .qt-btn { flex: none; }
+/* a button as wide as its longest wording: the texts lie on top of each other, only one is seen */
+.dx__steady { display: grid; justify-items: center; }
+.dx__steady > span { grid-area: 1 / 1; white-space: nowrap; }
+.dx__ghost { visibility: hidden; }
 .dx__title { display: flex; flex-direction: column; flex: 0 1 auto; min-width: 80px; max-width: 300px; }
 .dx__pick { display: flex; flex-direction: column; gap: 2px; flex: 0 1 auto; min-width: 120px; max-width: 360px; }
 .dx__pick > span { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
@@ -631,7 +635,20 @@
 .dx-adjust__row input[type="range"] { width: 100%; }
 
 /* ── "⇪ Áp cho cả loạt" at work ── */
-.dx-batch { position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px; background: rgba(10, 10, 12, 0.78); backdrop-filter: blur(3px); border-radius: 8px; }
+/* both covers lie under the top bar (~56 px): the extra room at the bottom puts their box in the middle of the window */
+.dx-batch, .dx-export { position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px 16px 72px; background: rgba(10, 10, 12, 0.78); backdrop-filter: blur(3px); border-radius: 8px; }
+@media (max-width: 1040px) { .dx-batch, .dx-export { position: fixed; padding: 16px; border-radius: 0; } } /* the editor is taller than the window there */
+
+/* one video being exported (ExportCover.tsx): the dubbing page's ring, smaller */
+.dx-export__box { display: flex; flex-direction: column; align-items: center; gap: 4px; width: min(420px, 100%); max-height: 100%; overflow-y: auto; }
+.dx-export .qt-dubring { min-height: 0; width: 100%; box-sizing: border-box; padding: 30px 24px 22px; gap: 8px; background: var(--dx-panel); border: 1px solid var(--dx-line); border-radius: 18px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55); }
+.dx-export .qt-dubring__stage { width: 156px; height: 156px; }
+.dx-export .qt-dubring__stage svg { width: 100%; height: 100%; }
+.dx-export .qt-dubring__logo { width: 66px; height: 66px; border-radius: 19px; }
+.dx-export .qt-dubring__logo svg { width: 38px; height: 38px; filter: none; }
+.dx-export .qt-dubring__pct { font-size: 34px; }
+.dx-export .qt-dubring__title { font-size: 18px; max-width: 100%; overflow-wrap: anywhere; }
+.dx-export .qt-dubring__phase { color: var(--dx-mute); }
 .dx-batch__box { width: min(620px, 100%); max-height: 100%; display: flex; flex-direction: column; gap: 10px; padding: 18px 20px; background: var(--dx-panel); border: 1px solid #ff6a2b; border-radius: 14px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55); }
 .dx-batch__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .dx-batch__head strong { font-size: 17px; }

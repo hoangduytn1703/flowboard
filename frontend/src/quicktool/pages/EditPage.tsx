@@ -135,19 +135,18 @@ export function EditPage() {
   }
 
   if (!editing) return <Navigate to="/tools?do=edit" replace />;
-  if (!status) return <PageLoading text="Đang mở trình chỉnh sửa video…" />;
+  // one mark from the first moment until the videos are here (two in a row made it jump and start over)
+  if (!status || !job) return <PageLoading text="Đang mở trình chỉnh sửa…" />;
   return (
     <>
       <header className="qt-header">
-        <span className="qt-header__crumb">✏️ Chỉnh sửa video{job ? ` › ${job.name || job.title || "video"}` : ""}</span>
+        <span className="qt-header__crumb">✏️ Chỉnh sửa video › {job.name || job.title || "video"}</span>
       </header>
       <div className="qt-home qt-dub">
-        {job ? (
-          <DubEditor key={job.job_id} job={job} status={status} onClose={closeEditor}
-                     onJob={(j) => { setJob(j); patchGroup(j); }} onSibling={patchGroup}
-                     siblings={group} onSwitch={group.length > 1 ? switchJob : undefined}
-                     onApplyAll={group.length > 1 ? applyToOthers : undefined} />
-        ) : <PageLoading text="Đang mở video…" />}
+        <DubEditor key={job.job_id} job={job} status={status} onClose={closeEditor}
+                   onJob={(j) => { setJob(j); patchGroup(j); }} onSibling={patchGroup}
+                   siblings={group} onSwitch={group.length > 1 ? switchJob : undefined}
+                   onApplyAll={group.length > 1 ? applyToOthers : undefined} />
       </div>
     </>
   );
