@@ -168,15 +168,16 @@ async def _first(
     gemini: Optional[Callable[[asyncio.Event], Any]],
     backup: Optional[Callable[[], Any]],
     backup_name: str,
+    backup_after: Optional[float] = None,
 ) -> tuple[dict[str, Any], str]:
-    """Run the Gemini race; ask the backup when it has nothing after
-    :data:`BACKUP_AFTER_S` (or has already lost); first usable plan wins."""
+    """Run the Gemini race; ask the backup when it has nothing after ``backup_after`` (default
+    :data:`BACKUP_AFTER_S`; or has already lost); first usable plan wins."""
     errors: list[str] = []
     got = asyncio.Event()
     gem: Optional[asyncio.Task] = asyncio.create_task(gemini(got)) if gemini else None
     back: Optional[asyncio.Task] = None
     if gem is not None:
-        await asyncio.wait({gem}, timeout=None if backup is None else BACKUP_AFTER_S)
+        await asyncio.wait({gem}, timeout=None if backup is None else BACKUP_AFTER_S if backup_after is None else backup_after)
         if got.is_set() and not gem.done():
             await asyncio.wait({gem})  # a plan is in hand, only held for a stronger one: no backup needed
     if backup is not None and (gem is None or not gem.done() or gem.exception() is not None):
@@ -278,8 +279,12 @@ async def plan_from_text(
     schema: dict,
     accept: Callable[[str], dict[str, Any]],
     model: Optional[str] = None,
+    strong_only: bool = False,
+    backup_after: Optional[float] = None,
 ) -> dict[str, Any]:
-    """The plan from text only (a product page): same race + backup."""
+    """The plan from text only (a product page, a transcript to cut): same race + backup. ``strong_only`` keeps the
+    plain safety-net model out of the race while there is a backup AI — a weak pick would win before the backup is
+    even asked. ``backup_after`` = seconds before the backup is asked too (0 = both at once)."""
     started = time.monotonic()
     backup_ai = await registry.picked_ai("auto_prompt")
     if not gemini_api.configured() and backup_ai is None:
@@ -287,6 +292,8 @@ async def plan_from_text(
 
     async def gemini(got: asyncio.Event):
         models = list(gemini_api.RACE_MODELS)
+        if strong_only and backup_ai:
+            models = [m for m in models if m[0] not in gemini_api.RACE_SAFETY_NETS]
         if model and model != gemini_api.DEFAULT_MODEL and model not in {m for m, _ in models}:
             models.insert(0, (model, None))
         return await gemini_api.race([gemini_api.text_part(ask)], accept, system=system, response_schema=schema,
@@ -299,6 +306,6 @@ async def plan_from_text(
 
     analysis, by = await _first(gemini if gemini_api.configured() else None,
                                 backup if backup_ai else None,
-                                _backup_label(backup_ai or "", video=False))
+                                _backup_label(backup_ai or "", video=False), backup_after)
     logger.info("plan_ai: page plan by %s in %.1fs", by, time.monotonic() - started)
     return {**analysis, "by": by}

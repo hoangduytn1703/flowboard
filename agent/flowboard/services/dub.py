@@ -1653,13 +1653,16 @@ def _prepare(job: Job) -> None:
     job.segments = [Segment(float(s["start"]), float(s["end"]), str(s["text"])) for s in data.get("segments") or []]
     if not job.segments:
         raise DubError(NO_SPEECH)
+    if job.auto_render:  # Whisper is free: the next video may be heard now (overlap_dubs), not after the name check
+        job._heard = True  # type: ignore[attr-defined]
+        _pump()
     early = job.auto_render and job.mode != "sub"  # the render follows at once: its slow parts can start now
     if early:
         _start_early_bgm(job, ffmpeg, src)
     _set(job, "Đang dịch sang tiếng Việt", 52)
     title_src = job.title
     asyncio.run(_translate(job))
-    if early:
+    if early and _take_voice_lane(job, wait=False):  # the video before still reads its voice: the render waits for it
         _start_early_voice(job)
     if needs_name_check(job):
         asyncio.run(_check_names(job, title_src))
@@ -1759,6 +1762,44 @@ def _read_edge(texts: list[str], voice: str, stop: Callable[[], bool], note: Cal
         await asyncio.gather(*(one(t) for t in texts))
 
     asyncio.run(run())
+
+
+# ── two videos on the way at once (27/12): Whisper works on the card, the voice on the processor / the network, so the
+# next video is downloaded, heard and translated while the one before it is still being read. The voice itself stays
+# one video at a time (this lane): two VieNeu runs at once would load a second model and share the same cores.
+_VOICE_LANE = threading.Lock()
+
+
+def overlap_dubs() -> bool:
+    """Whether the next video may be heard while the one before it reads its voice: with a card (without one Whisper
+    and the voice share the processor) and 16 GB of RAM. ``FLOWBOARD_DUB_OVERLAP=0/1`` decides."""
+    raw = os.environ.get("FLOWBOARD_DUB_OVERLAP", "").strip()
+    if raw in ("0", "1"):
+        return raw == "1"
+    from flowboard.services import machine, voice_server
+
+    try:
+        return bool(machine.gpu()) and voice_server.total_ram_gb() >= 15
+    except Exception:  # noqa: BLE001 — unknown machine: one at a time, as before
+        return False
+
+
+def _take_voice_lane(job: Job, wait: bool = True) -> bool:
+    if getattr(job, "_has_lane", False):
+        return True
+    if not wait:
+        got = _VOICE_LANE.acquire(blocking=False)
+    else:
+        while not (got := _VOICE_LANE.acquire(timeout=0.3)):
+            _set(job, "Chờ video trước đọc xong giọng", 61)
+    job._has_lane = got  # type: ignore[attr-defined]
+    return got
+
+
+def _leave_voice_lane(job: Job) -> None:
+    if getattr(job, "_has_lane", False):
+        job._has_lane = False  # type: ignore[attr-defined]
+        _VOICE_LANE.release()
 
 
 def _wait_early_voice(job: Job) -> None:
@@ -2190,8 +2231,10 @@ def _render(job: Job) -> None:
     elif quick:
         _set(job, "Dùng lại giọng đã đọc", 2)  # only the subtitles / layout changed
     else:
+        _take_voice_lane(job)
         asyncio.run(_fix_untranslated(job))  # lines a translator left in Chinese (a dub made before 14/11 too)
         pieces = _voice_pieces(job)
+        _leave_voice_lane(job)  # the next video's voice can start while this one is put together
         _set(job, "Đang xếp giọng theo thời gian", 81)
         placed = _timeline_wav(ffmpeg, pieces, info.duration, voice)
         follow_voice(job, placed, info.duration)
@@ -2591,6 +2634,9 @@ def _save_board(job: Job) -> int:
 def _run_job(job: Job, render: bool) -> None:
     try:
         if render and (job.segments or job.kind == "cut") and job.src_path is not None:
+            if not getattr(job, "_quick", False):
+                job._heard = True  # type: ignore[attr-defined] — the voice is read again, Whisper is not needed
+                _pump()
             _render(job)
             return
         _prepare(job)
@@ -2605,6 +2651,13 @@ def _run_job(job: Job, render: bool) -> None:
         job.status, job.error = "error", f"{type(exc).__name__}: {exc}"
         logger.exception("dub: job %s crashed", job.id)
     finally:
+        early = getattr(job, "_early_voice", None)
+        if early is not None:  # failed / stopped before the render took it over: it must not read into the next one's turn
+            job.stop = True
+            early.join(60)
+            job._early_voice = None  # type: ignore[attr-defined]
+        _leave_voice_lane(job)
+        job._heard = False  # type: ignore[attr-defined]
         again = getattr(job, "_again", None)
         job._again = None  # type: ignore[attr-defined]
         job._render_only = False  # type: ignore[attr-defined]
@@ -2671,6 +2724,8 @@ def _load_jobs() -> None:
     if not root.is_dir():
         return
     for meta in root.glob("*/job.json"):
+        if meta.parent.name in JOBS:  # known already: not read again (a job at work may be writing the file right now)
+            continue
         try:
             d = json.loads(meta.read_text(encoding="utf-8"))
             jid = str(d.get("job_id") or meta.parent.name)
@@ -2965,8 +3020,8 @@ def _launch(job: Job, render: bool) -> None:
 
 
 def _pump() -> None:
-    """Start what can start now, oldest first: one full job at a time (Whisper / the voice / spleeter), and next to
-    it up to :func:`render_parallel` exports that only draw the picture again ("Áp cho cả loạt", the parts of a cut
+    """Start what can start now, oldest first: one full job at a time (Whisper / the voice / spleeter; the next one
+    joins once the first has been heard, see ``overlap_dubs``), and next to it up to :func:`render_parallel` exports that only draw the picture again ("Áp cho cả loạt", the parts of a cut
     video, "Xuất lại") — those used to wait for each other one by one. Called from the event loop (start / render)
     and from the worker thread when a job ends."""
     global _LOOP
@@ -2980,7 +3035,9 @@ def _pump() -> None:
     with _QUEUE_LOCK:
         active = [j for j in JOBS.values() if j.status in ("running", "rendering")]
         quick_n = sum(1 for j in active if getattr(j, "_quick", False))
-        full = len(active) > quick_n
+        slow = [j for j in active if not getattr(j, "_quick", False)]
+        # one full job — two when the first has been heard already and this machine can do both (overlap_dubs)
+        full = len(slow) >= 2 or (len(slow) == 1 and not (getattr(slow[0], "_heard", False) and overlap_dubs()))
         room = render_parallel()
         still = 0
         for j in queued_jobs():

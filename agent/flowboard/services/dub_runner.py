@@ -124,6 +124,36 @@ def _gpu_failed(exc: Exception) -> bool:
     return any(k in text for k in ("cuda", "cublas", "cudnn", "gpu", "dll", "driver"))
 
 
+#: 30 s stretches the card hears at once (large-v3-turbo in float16: ~2 GB with 8)
+BATCH = 8
+
+
+def _hear_batched(model, audio: str, language: str | None, hint: str | None):
+    """The card hears :data:`BATCH` stretches of speech side by side, greedy (beam 1) → ``(segments, info)`` like
+    ``WhisperModel.transcribe``. Measured 27/12 on an RTX 3060 Laptop against the one-after-another way with beam 5:
+    15 min of English 32.6 → 17.6 s, 7 min 16.2 → 7.4 s, 3 min of Chinese 5.6 → 3.0 s; the words agree ~95 %, and
+    the old way had skipped 9 s of speech in the Chinese one that this hears. Batched with beam 5 gained nothing
+    (31.5 s): the beam is what costs. ``without_timestamps=False`` keeps lines as short as before (4–5 s)."""
+    from faster_whisper import BatchedInferencePipeline
+
+    return BatchedInferencePipeline(model=model).transcribe(
+        audio, language=language or None, batch_size=BATCH, beam_size=1, vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 350}, condition_on_previous_text=False,
+        without_timestamps=False, hotwords=hint or None)
+
+
+def tidy_times(rows: list[dict]) -> list[dict]:
+    """Lines in order and never over each other (two stretches heard side by side can meet by a few tenths); a line
+    left with no time of its own is dropped."""
+    out: list[dict] = []
+    for r in sorted(rows, key=lambda r: (r["start"], r["end"])):
+        if out and r["start"] < out[-1]["end"]:
+            r = {**r, "start": out[-1]["end"]}
+        if r["end"] - r["start"] >= 0.05:
+            out.append(r)
+    return out
+
+
 def transcribe(audio: str, out: str, language: str | None, words: bool = False, hint: str | None = None) -> None:
     """``hint`` = names / words the video is about (its title + hashtags) → faster-whisper ``hotwords``, which is
     put in front of EVERY 30 s window (``initial_prompt`` only reaches the first one with
@@ -132,17 +162,20 @@ def transcribe(audio: str, out: str, language: str | None, words: bool = False, 
     model, device = _load_whisper()
     _progress(15)
 
-    def hear(m, dev):
-        segments, info = m.transcribe(
-            audio,
-            language=language or None,
-            beam_size=5 if dev == "cuda" else 2,  # the CPU is 5–10× slower: a narrower search is most of the gain left
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 350},
-            condition_on_previous_text=False,
-            word_timestamps=words,
-            hotwords=hint or None,
-        )
+    def hear(m, dev, batched=False):
+        if batched:
+            segments, info = _hear_batched(m, audio, language, hint)
+        else:
+            segments, info = m.transcribe(
+                audio,
+                language=language or None,
+                beam_size=5 if dev == "cuda" else 2,  # the CPU is 5–10× slower: a narrower search is most of the gain left
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 350},
+                condition_on_previous_text=False,
+                word_timestamps=words,
+                hotwords=hint or None,
+            )
         total = max(float(getattr(info, "duration", 0.0) or 0.0), 0.1)
         rows = []
         for seg in segments:
@@ -155,10 +188,19 @@ def transcribe(audio: str, out: str, language: str | None, words: bool = False, 
                                 for w in (getattr(seg, "words", None) or []) if (w.word or "").strip()]
             rows.append(row)
             _progress(15 + min(80, int(80 * float(seg.end) / total)))
-        return rows, info, total
+        return (tidy_times(rows) if batched else rows), info, total
+
+    def on_card(m):
+        """Several stretches at once; a card with too little memory for that hears them one after another."""
+        try:
+            return hear(m, "cuda", batched=True)
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write(f"batched whisper failed ({exc}); hearing it one stretch at a time\n")
+            return hear(m, "cuda")
 
     try:
-        rows, info, total = hear(model, device)
+        # word timings (Edit auto CapCut) and the CPU keep the one-after-another way
+        rows, info, total = on_card(model) if device == "cuda" and not words else hear(model, device)
     except Exception as exc:  # noqa: BLE001 — the card failed mid-way: hear it again on the CPU
         if device != "cuda" or not _gpu_failed(exc):
             raise

@@ -752,7 +752,8 @@ _SYSTEM = (
     "that idea is finished. Follow THE SELLER'S REQUEST when there is one (what to keep, what to leave out, how many, how "
     "long) — it wins over the other rules. Without a request keep only the moments worth a short video on their own (a "
     "strong hook, one whole idea, a payoff or a surprise) and leave out intros, outros, sponsor reads, greetings, filler "
-    "and repeats. Keep each part inside the length asked for when the content allows; never more parts than asked for. "
+    "and repeats. Keep each part inside the length asked for when the content allows — work it out from the times in the "
+    "transcript (end of the last line minus start of the first) and drop lines until it fits; never more parts than asked for. "
     "Give each part a title about what that part shows. When the request sets rules for the titles (language, number of "
     "words, a hook, no proper names, SEO…), write every title by those rules; otherwise a catchy Vietnamese title (<= 60 "
     "chars), no clickbait lies, no hashtags, no quotes. A TITLE LANGUAGE line, when given, is the language of every "
@@ -783,23 +784,65 @@ def ai_prompt(s: Session) -> str:
             + f"TRANSCRIPT ({len(lines)} lines):\n" + "\n".join(lines))
 
 
-async def ai_rows(s: Session) -> tuple[list[dict[str, Any]], str, str]:
-    prompt = ai_prompt(s)
-    data: Optional[dict[str, Any]] = None
+#: the answer's shape for Gemini's JSON mode (the CLIs are told it in words, plan_ai.json_only)
+_PICK_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "name": {"type": "STRING"},
+        "parts": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+            "from": {"type": "INTEGER"}, "to": {"type": "INTEGER"}, "title": {"type": "STRING"}},
+            "required": ["from", "to", "title"]}},
+        "note": {"type": "STRING"},
+    },
+    "required": ["name", "parts", "note"],
+}
+
+
+async def _pick_answer(s: Session) -> dict[str, Any]:
+    """The AI's ``{name, parts, note}`` for this transcript, checked. With Gemini keys the flash models AND the AI
+    picked under 🤖 AI viết are asked at the same moment, the first usable answer wins — so it is never slower than
+    that AI alone (what every pick waited for before), also on an evening Google answers late: measured 27/12 on a
+    15-minute transcript, Claude 28 s, Gemini 20 s one time and nothing within 25 s the next. Without a key: that AI
+    alone, asked twice when its answer is not JSON."""
+    from flowboard.services import plan_ai
+    from flowboard.services.llm import gemini_api
+
+    prompt, job = ai_prompt(s), _as_job(s)
+
+    def accept(text: str) -> dict[str, Any]:
+        try:
+            data = dub_split._json_obj(text)
+            dub_split.parts_from_ai(job, data)  # no usable part = not an answer: the next AI's is waited for
+        except dub_split.SplitError as exc:
+            raise ValueError(str(exc)) from exc  # what the race takes for "answer rejected"
+        return data
+
+    if gemini_api.configured():
+        t0 = time.monotonic()
+        try:
+            data = await plan_ai.plan_from_text(prompt, system=_SYSTEM, schema=_PICK_SCHEMA, accept=accept, strong_only=True,
+                                                backup_after=0.0)
+        except plan_ai.PlanError as exc:
+            raise dub_split.SplitError(str(exc)) from exc
+        logger.info("video_cut %s: parts picked by %s in %.1fs", s.id, data.get("by"), time.monotonic() - t0)
+        return data
     for attempt in (1, 2):  # an answer that is not JSON (seen once from the Claude CLI) is asked again before giving up
         try:
             text = await run_llm("auto_prompt", prompt if attempt == 1 else prompt + "\n\nAnswer with the JSON object only.",
-                                 system_prompt=_SYSTEM, timeout=LLM_TIMEOUT_S)
+                                 system_prompt=_SYSTEM, timeout=LLM_TIMEOUT_S, effort="low")
         except LLMError as exc:
             raise dub_split.SplitError(str(exc)) from exc
         try:
-            data = dub_split._json_obj(text)
-            break
+            return dub_split._json_obj(text)
         except dub_split.SplitError:
             logger.warning("video_cut %s: AI answer %d is not JSON: %.300s", s.id, attempt, text)
             if attempt == 2:
                 raise
-    assert data is not None
+    raise dub_split.SplitError("AI không trả lời")  # not reached
+
+
+async def ai_rows(s: Session) -> tuple[list[dict[str, Any]], str, str]:
+    data = await _pick_answer(s)
     rows = dub_split.parts_from_ai(_as_job(s), data)
     if s.max_parts:
         rows = rows[:s.max_parts]

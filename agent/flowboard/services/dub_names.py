@@ -28,7 +28,9 @@ logger = logging.getLogger(__name__)
 #: Lines per Gemini call, and calls at once.
 BATCH_LINES = 200
 PARALLEL = 3
-MODEL = "gemini-3.5-flash"
+#: asked at once, with little thinking (27/12: one model alone regularly ran past dub.NAMES_TIMEOUT_S)
+RACE_MODELS = [("gemini-3.5-flash", "low"), ("gemini-3.8-flash", "low")]
+RACE_DEADLINE_S = 90.0
 MAX_NAMES = 80
 #: A "fix" may replace at most this many of the line's words (or a third of a long line); more is a rewrite,
 #: not a name fix, and is dropped.
@@ -169,11 +171,18 @@ async def check(src: list[str], lines: list[str], *, title: str = "", language: 
         rows = [f"{i + 1}. {src[i]} => {lines[i]}" for i in range(start, min(len(lines), start + BATCH_LINES))]
         prompt = (f"Video title: {title or '-'}\nSource language: {language or 'unknown'}\n"
                   f"LINES (number. source => Vietnamese), {len(rows)} of {len(lines)}:\n" + "\n".join(rows))
+
+        def accept(text: str) -> tuple[dict[int, str], list[dict[str, str]]]:
+            try:
+                return _parse(gemini_api.parse_json(text), start, lines)
+            except NamesError as exc:
+                raise ValueError(str(exc)) from exc  # rejected: the other model's answer is waited for
+
         async with sem:
             try:
-                text = await gemini_api.generate_text(prompt, system=_SYSTEM, model=MODEL, response_schema=_SCHEMA,
-                                                      timeout=180.0)
-                f, n = _parse(gemini_api.parse_json(text), start, lines)
+                won = await gemini_api.race([gemini_api.text_part(prompt)], accept, system=_SYSTEM, response_schema=_SCHEMA,
+                                            models=RACE_MODELS, deadline_s=RACE_DEADLINE_S)
+                f, n = won.value
                 fixes.update(f)
                 names.extend(n)
             except (gemini_api.GeminiAPIError, NamesError, ValueError) as exc:

@@ -34,17 +34,17 @@ async def test_the_check_fixes_names_and_drops_rewrites(monkeypatch):
     lines = ["Anyinstein", "Nó là Ultra Cloud", "Mercury biết trước chúng ta", "Trời hôm nay đẹp"]
     seen = {}
 
-    async def fake_generate(prompt, **kw):
-        seen["prompt"], seen["system"] = prompt, kw.get("system")
-        return json.dumps({"fixes": [{"line": 1, "text": "Einstein"},
+    async def fake_race(parts, accept, **kw):
+        seen["prompt"], seen["system"] = parts[0]["text"], kw.get("system")
+        return gemini_api.RaceResult(accept(json.dumps({"fixes": [{"line": 1, "text": "Einstein"},
                                      {"line": 2, "text": "Nó là đám mây Oort"},
                                      {"line": 3, "text": "Sao Thủy biết trước chúng ta"},
                                      {"line": 4, "text": "Một câu hoàn toàn khác không liên quan gì tới câu gốc cả"},
                                      {"line": 99, "text": "ngoài phạm vi"}],
-                           "names": [{"write": "Einstein", "say": "Anh xtanh"}, {"write": "Oort", "say": "Ót"}]})
+                           "names": [{"write": "Einstein", "say": "Anh xtanh"}, {"write": "Oort", "say": "Ót"}]})), "gemini-3.5-flash")
 
     monkeypatch.setattr(gemini_api, "configured", lambda: True)
-    monkeypatch.setattr(gemini_api, "generate_text", fake_generate)
+    monkeypatch.setattr(gemini_api, "race", fake_race)
     fixes, names = await dub_names.check(["安音斯坦", "这就是奥特云", "水星比我们早知道", "今天天气很好"], lines,
                                          title="和牛顿爱因斯坦逃离银河系", language="zh")
     assert "安音斯坦 => Anyinstein" in seen["prompt"] and "爱因斯坦" in seen["prompt"]
