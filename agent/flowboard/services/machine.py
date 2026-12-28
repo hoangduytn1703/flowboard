@@ -140,7 +140,7 @@ NO_GPU_LIMITS = (
                "đã tắt. Dùng chế độ khoanh vùng (làm mờ / xoá logo)."},
     {"key": "whisper", "state": "slow", "label": "AI nghe lời trong video (lồng tiếng, phụ đề, cắt video theo nội dung)",
      "reason": "Máy này không có card màn hình NVIDIA nên AI nghe lời bằng CPU — chậm hơn khoảng 5–10 lần (video 10 phút "
-               "mất chừng 5–10 phút). Video dài nên để chạy nền."},
+               "mất chừng 2–5 phút, tuỳ máy). Video dài nên để chạy nền."},
 )
 
 

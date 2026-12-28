@@ -166,8 +166,9 @@ async def lifespan(app: FastAPI):
     accounts.startup()
     # what this machine can do (NVIDIA card): the first start checks, later starts read machine.json
     import threading
-    from flowboard.services import machine
+    from flowboard.services import machine, ytdlp
     threading.Thread(target=machine.warm, name="machine-check", daemon=True).start()
+    ytdlp.refresh_behind()
     from flowboard.services import file_store
     file_store.install_hooks()
     if not accounts.auth_enabled():

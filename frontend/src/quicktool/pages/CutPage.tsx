@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { announceRunning } from "../../components/BackgroundTasks";
 import { askConfirm } from "../../components/Dialogs";
@@ -19,6 +19,7 @@ import { ChannelPicker } from "../channels/ChannelPicker";
 import { editPath, MAX_EDIT_TOGETHER } from "../../api/edit";
 import { fmtClock } from "../dub/editor/CutPane";
 import { PageEmpty, PageLoading } from "../PageState";
+import { CaptionsAsk, langLabel, useLinkCaptions } from "../cut/CaptionsAsk";
 import { AiPickFields, aiLabel, aiRequest, cleanMin, CUSTOM, loadAiPick, saveAiPick, type AiPick } from "../cut/AiPick";
 import { newRow, planParts, rowsFrom, type PlanRow } from "../cut/PartsTable";
 import { PartsEditor, type TextState } from "../cut/PartsEditor";
@@ -70,6 +71,8 @@ export function CutPage() {
   const [status, setStatus] = useState<CutToolStatus | null>(null);
   const [sessions, setSessions] = useState<CutSession[] | null>(null);
   const [links, setLinks] = useState<string[]>([""]);
+  /** the YouTube links with captions the AI hears anyway — each video has its own answer (default: no) */
+  const [listen, setListen] = useState<string[]>([]);
   const [files, setFiles] = useState<UpFile[]>([]);
   // saved cut prompts (with the account): each analysed video's editor picks from them
   const [prompts, setPrompts] = useState<CutPrompt[]>([]);
@@ -158,6 +161,8 @@ export function CutPage() {
 
   // ── the form ─────────────────────────────────────────────────────────────
   const cleanLinks = links.map((l) => l.trim()).filter(Boolean);
+  const captionsOf = useLinkCaptions(cleanLinks);
+  const listenTo = listen.filter((u) => cleanLinks.includes(u));
   const readyFiles = files.filter((f) => f.media_id);
   const count = cleanLinks.length + readyFiles.length;
   function setLinkAt(i: number, value: string) {
@@ -232,8 +237,8 @@ export function CutPage() {
     try {
       const r = mode === "self"
         ? await startCut({ links: cleanLinks, media, how: "manual", prompt: "", min_s: 30, max_s: 60, max_parts: 0, review: true,
-                           channel_id: channelId, analyze: true, quick: true, look_preset_id: lookId })
-        : await startCut({ links: cleanLinks, media, ...aiRequest(ai), review: true, channel_id: channelId, look_preset_id: lookId });
+                           channel_id: channelId, analyze: true, quick: true, look_preset_id: lookId, listen: listenTo })
+        : await startCut({ links: cleanLinks, media, ...aiRequest(ai), review: true, channel_id: channelId, look_preset_id: lookId, listen: listenTo });
       if (mode === "ai") saveAiPick(ai);
       const n = r.sessions.length;
       toast.success(mode === "self"
@@ -241,6 +246,7 @@ export function CutPage() {
         : `Đang phân tích ${n > 1 ? `${n} video (lần lượt)` : "video"} — AI chọn xong thì các đoạn hiện trên thẻ để bạn xem lại rồi bấm Cắt.`);
       setLinks([""]);
       setFiles([]);
+      setListen([]);
       announceRunning();
       refresh();
       setParams({ run: r.run_id }, { replace: true });
@@ -282,7 +288,8 @@ export function CutPage() {
               {status.slow_reason && <p className="qt-nogpu">🐢 {status.slow_reason}</p>}
               <div className="ct__links">
                 {links.map((l, i) => (
-                  <div key={i} className="ct__linkrow">
+                  <Fragment key={i}>
+                  <div className="ct__linkrow">
                     <input ref={(el) => { linkInputs.current[i] = el; }} className="qt-input" value={l} placeholder="Dán link video (dán nhiều link một lúc cũng được)"
                            aria-label={`Link video ${i + 1}`} onChange={(e) => setLinkAt(i, e.target.value)}
                            onKeyDown={(e) => {
@@ -291,6 +298,10 @@ export function CutPage() {
                            }} />
                     {(links.length > 1 || l) && <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" aria-label={`Bỏ link ${i + 1}`} title="Bỏ link này" onClick={() => removeLinkRow(i)}>×</button>}
                   </div>
+                  <CaptionsAsk url={l.trim()} info={captionsOf[l.trim()]} many={cleanLinks.length > 1} canHear={status.whisper} slow={!!status.slow_reason}
+                               listen={listen.includes(l.trim())}
+                               onListen={(on) => setListen((cur) => (on ? [...cur.filter((u) => u !== l.trim()), l.trim()] : cur.filter((u) => u !== l.trim())))} />
+                  </Fragment>
                 ))}
               </div>
               <div className="ct__row">
@@ -435,8 +446,8 @@ function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, o
         <div className="ct-s__title">
           <strong title={s.url ?? s.title}>{sessionName(s)}</strong>
           <small>
-            {[s.url ? hostOf(s.url) : "file tải lên", s.duration_s ? fmtClock(s.duration_s) : "", s.language ? `tiếng ${s.language}` : "",
-              s.prepared ? (s.lines ? `${s.lines} câu` : s.heard ? "không có lời" : hearing ? "đang nghe lời" : "chưa nghe lời") : "", howLabel,
+            {[s.url ? hostOf(s.url) : "file tải lên", s.duration_s ? fmtClock(s.duration_s) : "", langLabel(s.language),
+              s.prepared ? (s.lines ? `${s.lines} câu${s.words === "captions" ? " từ phụ đề YouTube" : ""}` : s.heard ? "không có lời" : hearing ? "đang nghe lời" : "chưa nghe lời") : "", howLabel,
               s.how === "prompt" || s.how === "manual" ? "" : s.min_s === s.max_s ? `mỗi đoạn ${String(Math.round(s.min_s / 6) / 10).replace(".", ",")} phút` : `${s.min_s}–${s.max_s} giây`].filter(Boolean).join(" · ")}
           </small>
         </div>
@@ -459,13 +470,23 @@ function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, o
           <span className="ct-hear__dot" aria-hidden="true" />
           <div className="ct-hear__body">
             <strong>🎧 Đang nghe lời trong video{s.hear === "run" ? ` · ${s.hear_progress ?? 0}%` : " · chờ video trước nghe xong"}</strong>
-            <small>{quick ? "Không cần chờ: nhập đoạn rồi bấm ✂️ Cắt được ngay — các video cắt ra tự có lời khi nghe xong (bật phụ đề trong ✏️ Chỉnh)."
+            <small>{s.heard ? "Không cần chờ: trong lúc này tool vẫn dùng phụ đề có sẵn, nghe xong sẽ tự thay bằng lời AI nghe được."
+              : quick ? "Không cần chờ: nhập đoạn rồi bấm ✂️ Cắt được ngay — các video cắt ra tự có lời khi nghe xong (bật phụ đề trong ✏️ Chỉnh)."
               : "Không cần chờ: tự nhập đoạn rồi bấm ✂️ Cắt được ngay. Nghe xong thì “AI chọn đoạn” và phụ đề mới dùng được."}</small>
             <div className="qt-dub__bar"><span style={{ width: `${s.hear === "run" ? s.hear_progress ?? 0 : 0}%` }} /></div>
           </div>
-          <StopButton label="Bỏ nghe lời" className="qt-btn qt-btn--small qt-btn--ghost" title="Dừng nghe lời — video vẫn cắt tay được; không có AI chọn đoạn và phụ đề"
+          <StopButton label="Bỏ nghe lời" className="qt-btn qt-btn--small qt-btn--ghost" title={s.heard ? "Dừng nghe — giữ phụ đề có sẵn của YouTube" : "Dừng nghe lời — video vẫn cắt tay được; không có AI chọn đoạn và phụ đề"}
                       onStop={() => hearCut(s.id, false).then(onChanged, (e) => { toast.error(errMessage(e)); throw e; })} />
         </div>
+      )}
+      {s.prepared && !busy && !hearing && s.words === "captions" && canHear && (
+        <p className="ct-hear ct-hear--idle">
+          <span>{s.hear === "error" ? `⚠ Nghe lại bị lỗi: ${s.hear_error || "không rõ"} — vẫn đang dùng phụ đề có sẵn.`
+            : "📝 Lời lấy từ phụ đề có sẵn của YouTube. Thấy chữ sai nhiều thì để AI nghe lại."}</span>
+          <button type="button" className="qt-btn qt-btn--small" onClick={() => void act(() => hearCut(s.id, true, true), "AI đang nghe lại ở phía sau — bạn cứ làm tiếp.")}>
+            🎧 Nghe lại
+          </button>
+        </p>
       )}
       {s.prepared && !busy && !hearing && !s.heard && canHear && (
         <p className="ct-hear ct-hear--idle">
@@ -657,9 +678,11 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
       onChanged();
     }
   }
+  // the download failed for good (the card above says why and has ↻ Làm lại): never keep saying "đang tải"
+  const loadFailed = !s.prepared && s.status === "error";
   async function cut() {
     if (textBad) { toast.warning(textState === "empty" ? "Chưa có đoạn nào — dán / gõ các đoạn ở tab Văn bản." : "Tab Văn bản chưa đúng định dạng — bấm ✨ AI viết lại hoặc sửa tay rồi mới cắt được."); return; }
-    if (!s.prepared) { toast.info("Video đang tải về — tải xong là bấm Cắt được."); return; }
+    if (!s.prepared) { toast.info(loadFailed ? "Không tải được video — bấm ↻ Làm lại ở đầu thẻ." : "Video đang tải về — tải xong là bấm Cắt được."); return; }
     setTried(true);
     if (plan.problems.length) {
       toast.warning(plan.problems.slice(0, 3).join(" · ") + (plan.problems.length > 3 ? ` · và ${plan.problems.length - 3} lỗi khác` : ""));
@@ -693,7 +716,9 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
                  onPlay={(e) => { e.currentTarget.playbackRate = rate; setGain(e.currentTarget, vol); }}
                  onTimeUpdate={(e) => { const t = e.currentTarget.currentTime; if (stopAt.current !== null && t >= stopAt.current) { e.currentTarget.pause(); stopAt.current = null; } }} />
         ) : (
-          <div className="ct-rows__video ct-rows__novideo" role="status">⏳ Video đang tải về…</div>
+          loadFailed
+            ? <div className="ct-rows__video ct-rows__novideo is-err" role="status">⚠ Không tải được video — bấm ↻ Làm lại</div>
+            : <div className="ct-rows__video ct-rows__novideo" role="status">⏳ Video đang tải về…</div>
         )}
         <div className="ct-rows__side">
           {quick && (
@@ -711,10 +736,10 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
           {!quick && (
             <details className="ct-fold ct-fold--ai" open={noParts || undefined}>
               <summary>{fromAi ? "✨ Gợi ý lại" : "✨ Để AI chọn đoạn"} <small>{aiLabel(ai, prompts)}</small></summary>
-              {hearing && ai.how !== "even" && <small className="qt-card__hint">Tool đang nghe lời ({s.hear_progress ?? 0}%) — AI chọn được khi nghe xong.</small>}
+              {hearing && !s.heard && ai.how !== "even" && <small className="qt-card__hint">Tool đang nghe lời ({s.hear_progress ?? 0}%) — AI chọn được khi nghe xong.</small>}
               <AiPickFields value={ai} onChange={setAi} prompts={prompts} onPrompts={onPrompts} langs={langs} promptMax={promptMax} duration={dur} compact />
-              <button type="button" className="qt-btn qt-btn--small ct-fold__go" disabled={!!busy || (hearing && ai.how !== "even")} onClick={() => void suggest()}>
-                {busy === "suggest" ? "AI đang chọn…" : hearing && ai.how !== "even" ? `⏳ Chờ nghe lời ${s.hear_progress ?? 0}%` : ai.how === "even" ? "⇔ Chia lại" : fromAi ? "✨ Gợi ý lại" : "✨ AI chọn đoạn"}
+              <button type="button" className="qt-btn qt-btn--small ct-fold__go" disabled={!!busy || (hearing && !s.heard && ai.how !== "even")} onClick={() => void suggest()}>
+                {busy === "suggest" ? "AI đang chọn…" : hearing && !s.heard && ai.how !== "even" ? `⏳ Chờ nghe lời ${s.hear_progress ?? 0}%` : ai.how === "even" ? "⇔ Chia lại" : fromAi ? "✨ Gợi ý lại" : "✨ AI chọn đoạn"}
               </button>
             </details>
           )}
@@ -748,8 +773,8 @@ function RowsEditor({ s, initial, onCancel, onDone, prompts, onPrompts, langs, p
         <span className="ct-rows__sp" />
         {onCancel && <button type="button" className="qt-btn qt-btn--small qt-btn--ghost" disabled={!!busy} onClick={onCancel}>Huỷ</button>}
         <button type="button" className="qt-btn qt-btn--accent" disabled={!!busy || textBad || !s.prepared} onClick={() => void cut()}
-                title={textState === "empty" ? "Chưa có đoạn nào" : textBad ? "Sửa các dòng sai ở tab Văn bản trước" : !s.prepared ? "Chờ video tải xong" : undefined}>
-          {busy === "cut" ? "Đang gửi…" : !s.prepared ? "⏳ Đang tải video…" : `✂️ Cắt ${Math.max(1, plan.parts.length)} đoạn`}
+                title={textState === "empty" ? "Chưa có đoạn nào" : textBad ? "Sửa các dòng sai ở tab Văn bản trước" : loadFailed ? "Video chưa tải được — bấm ↻ Làm lại ở đầu thẻ" : !s.prepared ? "Chờ video tải xong" : undefined}>
+          {busy === "cut" ? "Đang gửi…" : loadFailed ? "⚠ Chưa tải được video" : !s.prepared ? "⏳ Đang tải video…" : `✂️ Cắt ${Math.max(1, plan.parts.length)} đoạn`}
         </button>
       </div>
     </div>

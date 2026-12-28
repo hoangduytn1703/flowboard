@@ -22,17 +22,19 @@ import logging
 import re
 import shutil
 import threading
+from collections import Counter
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from sqlmodel import select
 
 from flowboard.db import get_session
 from flowboard.db.models import Asset, Board
-from flowboard.services import dub, dub_names, dub_split, file_store
+from flowboard.services import captions, dub, dub_names, dub_split, file_store
 from flowboard.services import media as media_service
 from flowboard.services.llm import run_llm
 from flowboard.services.llm.base import LLMError
@@ -79,6 +81,11 @@ LLM_TIMEOUT_S = 240
 MIN_LINE_S = 0.2
 
 STATUSES = ("queued", "running", "review", "cutting", "done", "error")
+#: videos downloaded at the same time (hearing and the AI still take one video at a time). YouTube is counted apart: a
+#: machine that pulls many of its videos at once gets "Sign in to confirm you're not a bot" — lower it here if that happens
+DOWNLOADS_AT_ONCE = {"youtube": 3, "other": 3}
+#: the sessions being downloaded right now ("running" without holding the one hearing / AI place)
+_DOWNLOADING: set[str] = set()
 BUSY = ("queued", "running", "cutting")
 
 
@@ -110,6 +117,10 @@ class Session:
     #: the whole video heard once: [{start, end, text}]; ``heard`` = Whisper ran (an empty list then = no speech)
     segments: list[dict] = field(default_factory=list)
     heard: bool = False
+    #: where the words come from: "" = heard (Whisper), "captions" = the YouTube video's own captions
+    words: str = ""
+    #: the seller asked for the video to be heard even when it has captions
+    listen: bool = False
     prepared: bool = False
     #: the cut asked for [{start, end, title}], who picked it (ai | even | manual) and what to tell the seller about it
     rows: list[dict] = field(default_factory=list)
@@ -148,7 +159,7 @@ class Session:
     work: Optional[Path] = None
 
     SAVED = ("id", "run_id", "url", "source_media_id", "how", "prompt", "min_s", "max_s", "max_parts", "review", "channel_id",
-             "status", "phase", "progress", "title", "duration_s", "width", "height", "language", "segments", "heard", "prepared",
+             "status", "phase", "progress", "title", "duration_s", "width", "height", "language", "segments", "heard", "words", "listen", "prepared",
              "rows", "by", "note", "name", "title_lang", "ask", "quick", "hear", "hear_progress", "hear_error", "adjust", "speed", "volume", "parts", "look",
              "error", "started_at", "position")
 
@@ -422,12 +433,13 @@ def status() -> dict[str, Any]:
 def start(*, links: list[str], media: list[dict[str, Any]], how: str = "ai", prompt: str = "", min_s: Any = None,
           max_s: Any = None, max_parts: Any = 0, review: bool = False, channel_id: Optional[int] = None,
           look: Optional[dict] = None, title_lang: Any = "", rows: Any = None,
-          analyze: bool = False, quick: bool = False) -> tuple[str, list[Session]]:
+          analyze: bool = False, quick: bool = False, listen: Any = ()) -> tuple[str, list[Session]]:
     """One session per link / file, all in one run (their parts are one batch in the editor). ``look`` = a saved
     "★ Mẫu chỉnh sửa" (:func:`dub.look_preset`) every part is rendered in. ``how == "manual"`` ("Tự cắt") takes the
-    parts from ``rows`` and one video only. Returns ``(run_id, sessions)``."""
+    parts from ``rows`` and one video only. ``listen``: the links to hear even when they have captions. Returns ``(run_id, sessions)``."""
     from flowboard.services.video_fetch import extract_url
 
+    hear_these = {extract_url(str(x)) or str(x).strip() for x in listen or ()}
     items: list[tuple[str, Any]] = []
     for raw in links:
         text = str(raw or "").strip()
@@ -463,7 +475,7 @@ def start(*, links: list[str], media: list[dict[str, Any]], how: str = "ai", pro
     for i, (kind, value) in enumerate(items):
         s = Session(id=_uid(), run_id=run_id, how=how, prompt=prompt, min_s=lo, max_s=hi,
                     max_parts=normalize_max_parts(max_parts), review=bool(review), channel_id=channel_id,
-                    title_lang=normalize_title_lang(title_lang), ask=bool(analyze), quick=bool(quick),
+                    title_lang=normalize_title_lang(title_lang), ask=bool(analyze), quick=bool(quick), listen=kind == "url" and value in hear_these,
                     look=dub.normalize_look_preset(look) if look else None, started_at=now, position=i)
         if kind == "url":
             s.url = str(value)[:2000]
@@ -480,20 +492,38 @@ def start(*, links: list[str], media: list[dict[str, Any]], how: str = "ai", pro
     return run_id, made
 
 
+def _site(s: Session) -> str:
+    return "youtube" if "youtu" in (urlparse(s.url or "").hostname or "") else "other"
+
+
+def _place_taken(but: Optional[Session] = None) -> bool:
+    """A video is being heard / read by the AI (under ``_LOCK``)."""
+    return any(x is not but and x.status == "running" and x.id not in _DOWNLOADING for x in SESSIONS.values())
+
+
 def _pump() -> None:
-    """One video heard at a time (Whisper wants the GPU); cutting runs in its own thread."""
+    """Start what can start: a few videos download side by side (:data:`DOWNLOADS_AT_ONCE`), one is heard / read by the
+    AI at a time (Whisper wants the card); cutting runs in its own thread."""
+    started = []
     with _LOCK:
-        if any(s.status == "running" for s in SESSIONS.values()):
-            return
         waiting = sorted((s for s in SESSIONS.values() if s.status == "queued" and _mine(s)), key=lambda s: (s.started_at, s.position))
-        for i, s in enumerate(waiting[1:], 1):
-            s.phase = f"Chờ đến lượt ({i} video trước)"
-        if not waiting:
-            return
-        s = waiting[0]
-        s.status, s.phase, s.progress = "running", "Bắt đầu", 1
-    persist(s)
-    threading.Thread(target=_run, args=(s,), name=f"cut-{s.id}", daemon=True).start()
+        loading = Counter(_site(SESSIONS[i]) for i in _DOWNLOADING if i in SESSIONS)
+        taken, ahead = _place_taken(), 0
+        for s in waiting:
+            if not s.prepared and loading[_site(s)] < DOWNLOADS_AT_ONCE[_site(s)]:
+                loading[_site(s)] += 1
+                _DOWNLOADING.add(s.id)
+            elif s.prepared and not taken:
+                taken = True
+            else:
+                ahead += 1
+                s.phase = f"{'Đã tải xong — chờ' if s.prepared else 'Chờ'} đến lượt" + (f" ({ahead - 1} video trước)" if ahead > 1 else "")
+                continue
+            s.status, s.phase, s.progress = "running", "Bắt đầu", 1
+            started.append(s)
+    for s in started:
+        persist(s)
+        threading.Thread(target=_run, args=(s,), name=f"cut-{s.id}", daemon=True).start()
 
 
 def _set(s: Session, phase: str, progress: float) -> None:
@@ -505,7 +535,17 @@ def _set(s: Session, phase: str, progress: float) -> None:
 def _run(s: Session) -> None:
     try:
         if not s.prepared:
-            _prepare(s)
+            try:
+                _prepare(s)
+            finally:
+                with _LOCK:
+                    _DOWNLOADING.discard(s.id)
+                    # the words and the AI: one video at a time — the next one downloaded meanwhile waits for its turn
+                    wait = s.prepared and not (s.ask and not s.rows) and _place_taken(s)
+                    if wait:
+                        s.status, s.phase, s.progress = "queued", "Đã tải xong — chờ đến lượt", 5
+            if wait:
+                return
         if s.ask and not s.rows:
             # "🔍 Phân tích" / "✂️ Tự cắt": ready — the seller now types the parts (or asks the AI, not in "Tự cắt").
             # The words are heard in the background either way: nothing waits for Whisper, and the parts cut before
@@ -547,9 +587,7 @@ def _run(s: Session) -> None:
 
 
 def _prepare(s: Session) -> None:
-    """Download (link) → probe. A video the AI picks the parts of is heard right away (Whisper); one sent to be analysed
-    first ("🔍 Phân tích", "✂️ Tự cắt") is heard in the background afterwards; one sent with its parts already typed
-    (the API's ``how == "manual"``) is not heard here at all."""
+    """Download (link) → probe. The words are heard after it (:func:`_run`, one video at a time)."""
     from flowboard.services.video_fetch import FetchError, extract_url, fetch_video
 
     assert s.work is not None
@@ -557,15 +595,18 @@ def _prepare(s: Session) -> None:
     if s.url and not s.source_media_id:
         _set(s, "Đang tải video về", 3)
         media_id = uuid.uuid4().hex
+        info_path = s.work / "youtube.info.json" if captions.is_youtube(extract_url(s.url) or s.url) and not s.listen else None
         try:
             path, title = fetch_video(s.url, media_id, media_service.MEDIA_CACHE_DIR, max_duration_s=MAX_DURATION_S,
-                                      stop=lambda: s.stop, on_retry=lambda _n, note: _set(s, note, 3))
+                                      stop=lambda: s.stop, on_retry=lambda _n, note: _set(s, note, 3),
+                                      **({"info_path": info_path} if info_path is not None else {}))
         except FetchError as exc:
             if s.stop:
                 raise CutError("Đã dừng theo yêu cầu") from exc
             raise CutError(f"Không tải được video: {exc}") from exc
         s.url = extract_url(s.url) or s.url
         mime = {".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".mkv": "video/x-matroska"}.get(path.suffix.lower(), "video/mp4")
+        file_store.keep_local(path)  # hundreds of MB that only this session (on this machine) reads: not for the cloud
         with get_session() as db:
             db.add(Asset(kind="video", uuid_media_id=media_id, local_path=str(path), mime=mime))
             db.commit()
@@ -580,12 +621,21 @@ def _prepare(s: Session) -> None:
     if info.duration > MAX_DURATION_S:
         raise CutError(f"Video dài {info.duration / 60:.0f} phút — tối đa {MAX_DURATION_S // 60} phút")
     s.duration_s, s.width, s.height = float(info.duration), int(info.width), int(info.height)
-    s.segments, s.heard = [], False
+    s.segments, s.heard, s.words = [], False, ""
+    _use_captions(s)
     s.prepared = True
     persist(s)
-    if not s.ask and s.how != "manual":
-        _hear(s, progress=lambda p: _set(s, "Đang nghe lời trong video (Whisper)", 8 + p * 0.5), stop=lambda: s.stop)
-        persist(s)
+
+
+def _use_captions(s: Session) -> None:
+    """The YouTube video's own captions are its words: nothing to hear (unless the seller asked to)."""
+    path = s.work / "youtube.info.json" if s.work is not None else None
+    if path is None or not path.is_file():
+        return
+    found = None if s.listen else captions.from_info(path)
+    path.unlink(missing_ok=True)
+    if found:
+        s.segments, s.language, s.heard, s.words, s.hear = found["segments"], found["language"], True, "captions", "done"
 
 
 # ── hearing the words (Whisper) ────────────────────────────────────────────
@@ -594,12 +644,13 @@ def _prepare(s: Session) -> None:
 _WHISPER_LOCK = threading.Lock()
 
 
-def _hear(s: Session, *, progress: Any, stop: Any) -> None:
-    """Whisper hears the whole video once → ``s.segments`` (``heard``). A machine without Whisper leaves it unheard."""
+def _hear(s: Session, *, progress: Any, stop: Any, behind: bool = False) -> None:
+    """Whisper hears the whole video once → ``s.segments`` (``heard``). A machine without Whisper leaves it unheard.
+    ``behind``: in the background while the seller cuts and exports — it lets those go first."""
     src = _source(s)
     info = probe_clip(src)
     if info is None or not info.has_audio:
-        s.segments, s.heard = [], True  # nothing to hear
+        s.segments, s.heard, s.words = [], True, ""  # nothing to hear
         return
     if not dub.status().get("available"):
         return
@@ -612,19 +663,20 @@ def _hear(s: Session, *, progress: Any, stop: Any) -> None:
         dub._extract_wav(dub._ffmpeg(), src, wav, 16000, True)
         hint = dub_names.asr_hint(s.title) if s.url else ""
         try:
-            dub._runner("transcribe", str(wav), str(out), "auto", "-", hint, progress=progress, stop=stop)
+            dub._runner("transcribe", str(wav), str(out), "auto", "-", hint, progress=progress, stop=stop, low_priority=behind)
         finally:
             wav.unlink(missing_ok=True)
     data = json.loads(out.read_text(encoding="utf-8"))
     s.language = str(data.get("language") or "")
     s.segments = [{"start": round(float(x["start"]), 3), "end": round(float(x["end"]), 3), "text": str(x.get("text") or "").strip()}
                   for x in data.get("segments") or [] if float(x["end"]) > float(x["start"])]
-    s.heard = True
+    s.heard, s.words = True, ""
 
 
-def hear_later(s: Session) -> Session:
-    """Hear this video in the background (one at a time): the card stays usable — parts typed and cut meanwhile."""
-    if s.heard or s.hear in ("wait", "run") or not s.prepared:
+def hear_later(s: Session, *, again: bool = False) -> Session:
+    """Hear this video in the background (one at a time): the card stays usable — parts typed and cut meanwhile.
+    ``again``: also when its words are there already, from the captions (they stay in use until it is heard)."""
+    if (s.heard and not (again and s.words == "captions")) or s.hear in ("wait", "run") or not s.prepared:
         return s
     if not dub.status().get("available"):
         return s
@@ -661,9 +713,10 @@ def _hear_bg(s: Session) -> None:
         if gone():
             s.hear = "skip"
             return
-        _hear(s, progress=progress, stop=gone)
+        before = list(s.segments)
+        _hear(s, progress=progress, stop=gone, behind=True)
         if s.heard:  # the parts' lines first: an open editor reloads its part the moment it reads "done"
-            _lines_for_parts(s)
+            _lines_for_parts(s, before)
         s.hear, s.hear_progress = ("done", 100) if s.heard else ("", 0)
     except (CutError, dub.DubError) as exc:
         s.hear, s.hear_error = ("skip", "") if s.hear_stop else ("error", str(exc)[:300])
@@ -675,14 +728,19 @@ def _hear_bg(s: Session) -> None:
             persist(s)
 
 
-def _lines_for_parts(s: Session) -> None:
-    """Parts cut before the video was heard get their lines now (subtitles can be switched on in the editor).
+def _lines_for_parts(s: Session, before: Optional[list[dict]] = None) -> None:
+    """Parts cut before the video was heard get their lines now (subtitles can be switched on in the editor); so do the
+    parts still holding the captions' lines (``before``) exactly as they came — edited or translated ones are kept.
     A part still being rendered in its template gets them too: with subtitles off the render never reads them,
     and it saves them with the rest when it is done."""
     for p in s.parts:
         job = dub.find_job(str(p.get("job_id") or ""))
-        if job is None or job.segments:
+        if job is None:
             continue
+        if job.segments:
+            came = part_lines(s, float(p["start"]), float(p["end"]), before or [])
+            if [(x.start, x.end, x.text) for x in came] != [(x.start, x.end, x.text) for x in job.segments]:
+                continue
         busy = job.status in ("queued", "running", "rendering")
         if busy and job.sub_lang != "none":
             continue
@@ -875,7 +933,7 @@ async def suggest_again(s: Session, *, how: str, prompt: str, min_s: Any, max_s:
         raise CutError("Video này đang chạy — chờ xong")
     if not s.prepared:
         raise CutError("Video chưa tải xong — bấm ↻ Làm lại")
-    if normalize_how(how) in ("ai", "prompt") and s.hear in ("wait", "run"):
+    if normalize_how(how) in ("ai", "prompt") and s.hear in ("wait", "run") and not s.heard:
         raise CutError(f"Tool đang nghe lời trong video ({s.hear_progress}%) — AI chọn đoạn theo nội dung được khi nghe xong. "
                        "Trong lúc chờ bạn tự nhập đoạn, hoặc chọn Chia đều.")
     s.how, s.prompt = normalize_how(how), clean_prompt(prompt)
@@ -1103,12 +1161,10 @@ def _cut_all(s: Session, rows: list[dict[str, Any]], *, base: int) -> None:
     # the parts are cut side by side (dub.render_parallel() at once) and taken in order here; a part that has a look
     # goes straight into the export queue, where several are drawn at once too — a cut with a template used to be
     # 2 × N encodes one after another
-    # With a template (or parts cut again, which keep their look) the raw piece is only what the export reads: it is
-    # cut by stream copy when the source allows — a fraction of a second, and each frame is encoded once instead of
-    # twice (the card's encoder was the limit of "cut + export"). A piece that turns out to BE the finished video
-    # (nothing to put on it, Remotion, the export refused) is cut again the exact way below.
+    # The pieces are cut by stream copy when the source allows — a fraction of a second each. Each frame is then encoded
+    # once, by the export; a part taken out of the app without one is encoded at that moment (dub_split.outgoing).
     tag = f"{TAG_PREFIX}{s.id}"
-    cuts = dub_split.PartCuts(ffmpeg, src, rows, tag, stop=lambda: s.stop, copy=bool(s.look or old))
+    cuts = dub_split.PartCuts(ffmpeg, src, rows, tag, stop=lambda: s.stop, copy=True)
     failed = True
     try:
         for i, row in enumerate(rows, 1):
@@ -1119,31 +1175,11 @@ def _cut_all(s: Session, rows: list[dict[str, Any]], *, base: int) -> None:
                 db.commit()
             title = row.get("title") or (f"{name} — Phần {i}/{total}" if total > 1 else name)
             job = _part_job(s, i, total, row, title, media_id, dst, old.get(i))
-            copied = (i - 1) in cuts.copied
-
-            def exact() -> None:  # the copy-cut piece replaced by the frame-exact encode (same file, same media id)
-                dub_split._cut(ffmpeg, src, row["start"], row["end"], dst, tag, stop=lambda: s.stop)
-                info = probe_clip(dst)
-                if info is not None:
-                    job.duration_s = float(info.duration)
-                job.cut.pop("copied", None)
-                dub.persist(job)
-                file_store.requeue(dst)  # the bucket may hold the copy-cut bytes already
-
-            render = needs_render(job)
-            if copied and not (render and job.engine != "remotion"):
-                exact()
-            elif copied:
-                # remembered until its first export comes out: one that fails or is stopped leaves this raw piece as
-                # the clip's video, and dub._settle_piece then cuts it again the exact way
-                job.cut["copied"] = True
-            if render:
+            if needs_render(job):
                 # the piece is raw: render it in its look now (the export queue) so it comes out finished
                 try:
                     dub.render_job(job, lines=None, voice=None, style=None, keep_bgm=None, name=None)
                 except dub.DubError as exc:
-                    if copied and job.engine != "remotion":
-                        exact()
                     job.error = f"Chưa áp được kiểu đã chỉnh — mở trình chỉnh sửa, bấm Xuất lại video ({exc})"
                     dub.persist(job)
             parts.append({"index": i, "start": row["start"], "end": row["end"], "title": title, "subtitle": row.get("subtitle", ""), "job_id": job.id,
@@ -1172,10 +1208,10 @@ def needs_render(job: dub.Job) -> bool:
     return (lay != dub.normalize_layout(None) or job.sub_lang != "none" or bool((job.highlights or {}).get("on")))
 
 
-def part_lines(s: Session, start: float, end: float) -> list[dub.Segment]:
+def part_lines(s: Session, start: float, end: float, lines: Optional[list[dict]] = None) -> list[dub.Segment]:
     """The session's lines inside [start, end], moved to start at 0 (a line the cut clips keeps its part)."""
     out = []
-    for x in s.segments:
+    for x in s.segments if lines is None else lines:
         a, b = max(float(x["start"]), start) - start, min(float(x["end"]), end) - start
         if b - a >= MIN_LINE_S:
             out.append(dub.Segment(round(a, 3), round(b, 3), str(x["text"]), str(x["text"])))
@@ -1213,7 +1249,8 @@ def _part_job(s: Session, index: int, total: int, row: dict[str, Any], title: st
     if s.volume is not None:  # "Âm lượng" of the cut page: every part, new or cut again
         job.layout = {**dub.normalize_layout(job.layout), "volume": dub.normalize_volume(s.volume)}
     job.language = s.language
-    job.duration_s = float(info.duration) if info else float(row["end"] - row["start"])
+    length = float(row["end"] - row["start"])
+    job.duration_s = min(float(info.duration), length) if info else length  # (a copied piece runs a few frames over)
     job.width, job.height = (int(info.width), int(info.height)) if info else (s.width, s.height)
     job.segments = part_lines(s, float(row["start"]), float(row["end"]))
     if job.sub_lang not in ("none", "orig") and job.segments:

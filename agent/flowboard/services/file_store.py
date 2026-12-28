@@ -27,6 +27,7 @@ the account's own folder.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import queue
@@ -62,6 +63,12 @@ DOWNLOAD_CAP_MESSAGE = ("Kho file (Backblaze B2) đã hết hạn mức tải xu
                         "sau 7 giờ sáng (giờ Việt Nam). Người quản lý DFlow có thể tăng hạn mức ở Backblaze → Caps & Alerts.")
 UPLOAD_CAP_MESSAGE = ("Kho file (Backblaze B2) đã hết hạn mức (dung lượng hoặc lượt gửi) — file mới chưa lên được cloud. Người quản lý "
                       "DFlow tăng hạn mức ở Backblaze → Caps & Alerts hoặc dọn bớt file.")
+
+
+#: The same for uploads: a full bucket refused every file after it had been sent, again and again, while videos were
+#: downloaded and exported (28/12). Files met meanwhile wait in ``_held`` and go up once the caps have reset.
+_uploads_paused_until = 0.0
+_held: set[str] = set()
 
 
 def _cap_exceeded(exc: BaseException) -> bool:
@@ -142,8 +149,9 @@ def reset() -> None:
         _client_cfg = None
     _remote_keys.clear()
     _remote_sizes.clear()
-    global _downloads_paused_until, _listed
-    _downloads_paused_until = 0.0
+    global _downloads_paused_until, _uploads_paused_until, _listed
+    _downloads_paused_until = _uploads_paused_until = 0.0
+    _held.clear()
     _listed = False
 
 
@@ -269,9 +277,41 @@ def local_for(key: str) -> Path:
 
 # ── upload ──────────────────────────────────────────────────────────────────
 
+#: Files that stay on this machine: the long videos "✂️ Cắt video" downloads (hundreds of MB each, only read by the cut
+#: session, which lives here too — the parts and exports made from them do go up).
+_LOCAL_ONLY_FILE = "local_only.json"
+_local_only_lock = threading.Lock()
+
+
+def _local_only() -> set[str]:
+    try:
+        names = json.loads((Path(app_config.STORAGE_DIR) / _LOCAL_ONLY_FILE).read_text(encoding="utf-8"))
+        return {str(n) for n in names} if isinstance(names, list) else set()
+    except (OSError, ValueError):
+        return set()
+
+
+def keep_local(local_path: str | Path) -> None:
+    """Never upload this file (call it before its Asset row is written)."""
+    with _local_only_lock:
+        root = Path(local_path).parent
+        names = {n for n in _local_only() if (root / n).is_file()} | {Path(local_path).name}
+        dest = Path(app_config.STORAGE_DIR) / _LOCAL_ONLY_FILE
+        try:
+            tmp = dest.with_name(dest.name + ".part")
+            tmp.write_text(json.dumps(sorted(names)), encoding="utf-8")
+            os.replace(tmp, dest)
+        except OSError as exc:  # it is then uploaded like any other file
+            logger.warning("file_store: could not note %s as local only: %s", local_path, exc)
+
+
 def upload_now(local_path: str | Path) -> bool:
+    global _uploads_paused_until
     from flowboard.services.media import _IMAGE_SUFFIXES, image_ok
 
+    if time.time() < _uploads_paused_until:
+        _held.add(str(local_path))
+        return False
     c = client()
     key = key_for(local_path)
     p = Path(local_path)
@@ -297,6 +337,10 @@ def upload_now(local_path: str | Path) -> bool:
         _stats["upload_errors"] += 1
         _stats["last_error"] = UPLOAD_CAP_MESSAGE if _cap_exceeded(exc) else f"upload {key}: {_short_error(exc)}"[:300]
         logger.warning("file_store: upload %s failed: %s", key, _short_error(exc))
+        if _cap_exceeded(exc):
+            _uploads_paused_until = _next_utc_midnight()
+            _held.add(str(local_path))
+            logger.warning("file_store: the bucket is full — uploads paused until 00:00 UTC")
         return False
 
 
@@ -312,9 +356,16 @@ def queue_upload(local_path: str | Path) -> None:
     if not enabled():
         return
     key = key_for(local_path)
-    if key is None or key in _remote_keys:
+    if key is None or key in _remote_keys or Path(local_path).name in _local_only():
         return
-    _queue.put((key, str(local_path)))
+    waiting: list[str] = []
+    if _held and time.time() >= _uploads_paused_until:  # the caps have reset: what was held goes up too
+        waiting = [p for p in _held if p != str(local_path)]
+        _held.clear()
+    for p in (str(local_path), *waiting):
+        k = key_for(p)
+        if k is not None:
+            _queue.put((k, p))
     _ensure_worker()
 
 
@@ -583,6 +634,7 @@ def status() -> dict[str, Any]:
         "prefix": prefix() if cfg else None,
         "pending_uploads": _queue.unfinished_tasks,
         "downloads_paused": _downloads_paused_until > time.time(),
+        "uploads_paused": _uploads_paused_until > time.time(),
         **_stats,
     }
 

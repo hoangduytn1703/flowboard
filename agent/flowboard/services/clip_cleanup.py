@@ -214,7 +214,7 @@ def _drop_media(info: Leftovers) -> int:
     for mid in gone:
         media_service.forget_miss(mid)
         files.extend(p for p in root.glob(f"{mid}.*") if p.is_file())
-        for sub in ("clean", "smooth60"):
+        for sub in ("clean", "smooth60", "out"):
             files.extend(p for p in (root / sub).glob(f"{mid}*") if p.is_file())
         try:
             files.append(poster.poster_file(mid))

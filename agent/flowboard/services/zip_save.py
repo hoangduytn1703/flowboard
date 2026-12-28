@@ -302,6 +302,30 @@ def _gb(n: int) -> str:
     return f"{n / 1024 ** 3:.1f}".replace(".", ",") + " GB"
 
 
+def _finished(job: ZipJob, files: list[tuple[int, str, Path]]) -> list[tuple[int, str, Path]]:
+    """Parts that were cut and never exported are encoded now, several at once (dub_split.outgoing)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from flowboard.services import dub, dub_split
+
+    def one(f: tuple[int, str, Path]) -> tuple[int, str, Path]:
+        if job.stop:
+            raise _Stopped()
+        return f[0], f[1], dub_split.outgoing(f[2], stop=lambda: job.stop)
+
+    out: list[tuple[int, str, Path]] = []
+    with ThreadPoolExecutor(max_workers=max(1, dub.render_parallel()), thread_name_prefix="save-part") as pool:
+        try:
+            for n, done in enumerate(pool.map(one, files), 1):
+                out.append(done)
+                job.phase = f"Đang chuẩn bị video {n}/{len(files)}"
+        except dub_split.SplitError as exc:
+            if job.stop:
+                raise _Stopped() from exc
+            raise RuntimeError(str(exc)) from exc
+    return out
+
+
 def _run(job: ZipJob) -> None:
     from flowboard.routes.exports import slug  # one naming rule for both download paths
 
@@ -337,6 +361,7 @@ def _run(job: ZipJob) -> None:
             add(0, mid, f"{slug(label) if label else 'video'}_{today}.mp4", n)
         if not files:
             raise RuntimeError("Video chưa có trên máy này (chưa ghép xong, hoặc làm ở máy khác mà chưa lên cloud).")
+        files = _finished(job, files)
         job.clips = len(files)
         job.total_bytes = sum(p.stat().st_size for _, _, p in files)
         folder = Path(job.target) if job.target else downloads_dir()

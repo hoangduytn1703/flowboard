@@ -30,10 +30,13 @@ logger = logging.getLogger(__name__)
 
 RELEASE = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/"
 ASSETS = {"win32": "yt-dlp.exe", "linux": "yt-dlp_linux", "darwin": "yt-dlp_macos"}
-#: an own copy older than this runs ``yt-dlp -U`` before the next download
+#: an own copy older than this updates itself in the background
 UPDATE_AFTER_S = 3 * 24 * 3600
 
 _lock = threading.Lock()
+_refreshing = threading.Lock()
+#: a new copy that cannot take the old one's place yet (Windows: it is running a download) tries again after this
+SWAP_WAIT_S = 20.0
 
 
 class YtdlpError(RuntimeError):
@@ -116,31 +119,63 @@ def download() -> Path:
     return dest
 
 
-def _refresh(path: Path) -> None:
-    """``yt-dlp -U`` on our own copy when it is old; the clock restarts even when the update fails (no retry per link)."""
+def _old(path: Path) -> bool:
     try:
-        if time.time() - path.stat().st_mtime < UPDATE_AFTER_S:
-            return
+        return time.time() - path.stat().st_mtime >= UPDATE_AFTER_S
     except OSError:
+        return False
+
+
+def _refresh(path: Path) -> None:
+    """``yt-dlp -U`` on a copy of our own copy, which then takes its place: a download never waits for the update (up to
+    two minutes before 28/12) nor meets a half-written tool. The clock restarts even when it fails (no retry per link)."""
+    if not _refreshing.acquire(blocking=False):
         return
+    fresh = path.with_name(f"{path.stem}.new{path.suffix}")
     try:
-        out = subprocess.run([str(path), "-U"], capture_output=True, timeout=120, check=False)
+        shutil.copy2(path, fresh)
+        out = subprocess.run([str(fresh), "-U"], capture_output=True, timeout=300, check=False)
         logger.info("ytdlp: -U → %s", out.stdout.decode("utf-8", "replace").strip().splitlines()[-1:] or out.returncode)
+        if out.returncode == 0 and fresh.is_file() and fresh.stat().st_size:
+            for _ in range(15):
+                try:
+                    os.utime(fresh)
+                    os.replace(fresh, path)
+                    break
+                except PermissionError:
+                    time.sleep(SWAP_WAIT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.warning("ytdlp: update failed: %s", exc)
-    try:
-        os.utime(path)
-    except OSError:
-        pass
+    finally:
+        for left in path.parent.glob(f"{path.stem}.new*"):
+            try:
+                left.unlink()
+            except OSError:
+                pass
+        try:
+            os.utime(path)
+        except OSError:
+            pass
+        _refreshing.release()
+
+
+def refresh_behind() -> Optional[threading.Thread]:
+    """Update our own copy in the background when it is old (at start-up, and before a download in an app left open)."""
+    own = own_path()
+    if not own.is_file() or not _old(own) or _refreshing.locked():
+        return None
+    t = threading.Thread(target=_refresh, args=(own,), name="ytdlp-update", daemon=True)
+    t.start()
+    return t
 
 
 def ensure() -> str:
-    """The yt-dlp to run: this machine's, or our own copy (downloaded / refreshed here). Raises :class:`YtdlpError`."""
+    """The yt-dlp to run: this machine's, or our own copy (downloaded here, refreshed behind). Raises :class:`YtdlpError`."""
     with _lock:
         found = find()
         if found:
             if Path(found) == own_path():
-                _refresh(Path(found))
+                refresh_behind()
             return found
         return str(download())
 

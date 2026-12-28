@@ -193,6 +193,25 @@
 .ct-hear__body .qt-dub__bar { height: 5px; }
 .ct-hear--idle { justify-content: space-between; border-style: dashed; border-color: var(--border); background: none; color: var(--muted); }
 
+/* "Bạn có muốn AI nghe lại không?" under a YouTube link that has captions */
+.ct-caps { min-width: 0; margin: 2px 0 4px; padding: 10px 12px 12px; border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 11px; background: rgba(56, 189, 248, 0.06); font-size: 13.5px; line-height: 1.5; }
+.ct-caps--line { margin: -2px 0 6px; padding: 0 4px; border: 0; background: none; color: var(--muted); font-size: 13px; }
+.ct-caps--row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin: -2px 0 8px; padding: 6px 6px 6px 10px; font-size: 13px; }
+.ct-caps--row > small { flex-basis: 100%; color: var(--muted); }
+.ct-caps__seg { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: #1c2029; }
+.ct-caps__seg label { position: relative; padding: 4px 9px; border-radius: 6px; font-weight: 700; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.ct-caps__seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.ct-caps__seg label:hover { color: var(--text); }
+.ct-caps__seg label.is-on { color: #fff; background: var(--qt-accent); }
+.ct-caps__seg label:focus-within { outline: 2px solid rgba(255, 106, 43, 0.6); outline-offset: 1px; }
+.ct-caps__q { float: left; width: 100%; margin: 0 0 8px; padding: 0; }
+.ct-caps__opt { position: relative; clear: both; display: flex; align-items: flex-start; gap: 9px; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: #1c2029; cursor: pointer; }
+.ct-caps__opt input { flex: none; margin: 3px 0 0; accent-color: var(--qt-accent); }
+.ct-caps__opt span { display: flex; flex-direction: column; min-width: 0; }
+.ct-caps__opt small { color: var(--muted); font-size: 12.5px; }
+.ct-caps__opt:hover { border-color: rgba(255, 106, 43, 0.55); }
+.ct-caps__opt.is-on { border-color: var(--qt-accent); background: rgba(255, 106, 43, 0.1); }
+
 /* ── watching the source: faster playback + brightness ── */
 
 .ct-rows__bright { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: var(--muted); }
@@ -249,6 +268,7 @@
 .ct-rows__side > p { margin: 0 0 8px; }
 .ct-rows__tip { font-size: 13.5px; line-height: 1.5; color: var(--muted); }
 .ct-rows__novideo { display: grid; place-items: center; aspect-ratio: 16 / 9; font-size: 13.5px; color: var(--muted); border: 1px dashed var(--border); }
+.ct-rows__novideo.is-err { color: #f87171; border-color: rgba(248, 113, 113, 0.5); padding: 0 12px; text-align: center; }
 .ct-part__name {
   padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 14px; font-weight: 700; line-height: 1.35; text-align: left; cursor: pointer;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;

@@ -550,6 +550,10 @@ async def publish(slot_id: int, *, auto: bool = False) -> dict[str, Any]:
                 return _decorate([row])[0]
     try:
         message, photos, video, first_comment = _payload(sc)
+        if video is not None:
+            from flowboard.services import dub_split
+
+            video = await asyncio.to_thread(dub_split.outgoing, video)  # a part cut and never exported is encoded first
         if (sc.fb_format or "post") == "reel":
             if video is None:
                 raise ScheduleError("Reel cần một video — bài này chỉ có chữ / ảnh.")

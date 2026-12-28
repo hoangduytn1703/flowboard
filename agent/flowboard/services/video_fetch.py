@@ -234,11 +234,12 @@ def _gave_up(url: str, error: str) -> str:
 
 
 def fetch_video(text: str, media_id: str, out_dir: Path, *, max_duration_s: Optional[float] = None,
-                stop: Optional[Any] = None, on_retry: Optional[Any] = None) -> tuple[Path, str]:
+                stop: Optional[Any] = None, on_retry: Optional[Any] = None, info_path: Optional[Path] = None) -> tuple[Path, str]:
     """Download the video linked in ``text`` as ``out_dir/<media_id>.mp4``. ``stop()`` turning true ends the
     download at once (:class:`FetchError` saying :data:`STOPPED`), also while it waits to try again.
     Returns ``(path, title)``; raises :class:`FetchError`. A passing failure is tried again (:data:`TRIES`);
-    ``on_retry(n, note)`` hears about it before try ``n`` — ``note`` is what the page shows meanwhile."""
+    ``on_retry(n, note)`` hears about it before try ``n`` — ``note`` is what the page shows meanwhile.
+    ``info_path`` (``….info.json``): yt-dlp leaves its info there (services/captions)."""
     url = extract_url(text)
     if not url:
         raise FetchError("Không thấy link (http/https) trong nội dung đã dán")
@@ -250,7 +251,8 @@ def fetch_video(text: str, media_id: str, out_dir: Path, *, max_duration_s: Opti
     attempt = 1
     while True:
         try:
-            return _fetch_once(url, media_id, out_dir, max_duration_s=max_duration_s, stop=stop)
+            return _fetch_once(url, media_id, out_dir, max_duration_s=max_duration_s, stop=stop,
+                               **({"info_path": info_path} if info_path is not None else {}))
         except FetchError as exc:
             error = STOPPED if stop is not None and stop() else str(exc)
             if attempt >= TRIES or not passing_failure(error):
@@ -281,7 +283,7 @@ def _drop_partial(out_dir: Path, media_id: str) -> None:
 
 
 def _fetch_once(url: str, media_id: str, out_dir: Path, *, max_duration_s: Optional[float] = None,
-                stop: Optional[Any] = None) -> tuple[Path, str]:
+                stop: Optional[Any] = None, info_path: Optional[Path] = None) -> tuple[Path, str]:
     """One try of :func:`fetch_video`. Douyin tells the duration before the download, so an over-long video
     (``max_duration_s``) is refused without fetching it."""
     from flowboard.routes.reference_video import _run_ytdlp
@@ -302,7 +304,8 @@ def _fetch_once(url: str, media_id: str, out_dir: Path, *, max_duration_s: Optio
             if "tối đa" in str(exc) or str(exc) == STOPPED:
                 raise
             errors.append(f"Douyin: {exc}")
-    path, title, err = _run_ytdlp(url, media_id, max_duration_s, **({"stop": stop} if stop is not None else {}))
+    path, title, err = _run_ytdlp(url, media_id, max_duration_s, **({"stop": stop} if stop is not None else {}),
+                                  **({"info_path": info_path} if info_path is not None else {}))
     if path is not None:
         return path, title
     if err == STOPPED or (stop is not None and stop()):

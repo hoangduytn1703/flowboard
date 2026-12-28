@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -79,10 +80,22 @@ def test_an_old_copy_updates_itself_once(tools, monkeypatch):
     assert ytdlp.ensure() == str(own) and runs == []  # fresh: used as is
     old = time.time() - ytdlp.UPDATE_AFTER_S - 60
     os.utime(own, (old, old))
-    ytdlp.ensure()
-    assert runs == [[str(own), "-U"]]
-    ytdlp.ensure()
-    assert len(runs) == 1  # the clock restarted
+    gate = threading.Event()
+
+    def slow(cmd, **k):
+        gate.wait(10)
+        Path(cmd[0]).write_bytes(b"newer")
+        runs.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, b"Updated", b"")
+
+    monkeypatch.setattr(ytdlp.subprocess, "run", slow)
+    assert ytdlp.ensure() == str(own) and own.read_bytes() == b"x"  # a download does not wait for the update
+    gate.set()
+    for t in [t for t in threading.enumerate() if t.name == "ytdlp-update"]:
+        t.join(10)
+    assert len(runs) == 1 and runs[0][1] == "-U" and own.read_bytes() == b"newer"
+    assert [p.name for p in own.parent.iterdir()] == [own.name]
+    assert ytdlp.ensure() == str(own) and ytdlp.refresh_behind() is None  # the clock restarted
 
 
 def test_node_is_handed_to_yt_dlp_for_youtube(monkeypatch):

@@ -148,14 +148,20 @@ def runner_error(tail: list[str]) -> str:
 
 
 def _runner(*args: str, progress: Optional[Callable[[int], None]] = None,
-            stop: Optional[Callable[[], bool]] = None, timeout: int = STEP_TIMEOUT_S) -> dict[str, Any]:
+            stop: Optional[Callable[[], bool]] = None, timeout: int = STEP_TIMEOUT_S,
+            low_priority: bool = False) -> dict[str, Any]:
+    """``low_priority``: work nobody waits on (a video heard behind the page) — it steps aside for the cuts and exports,
+    which on a machine without a card fight it for every processor core."""
     rt = dub_addon.runtime()
     if rt is None:
         raise DubError(NO_RUNTIME)
     root, python, extra = rt
     env = dub_addon.clean_env(FLOWBOARD_ERASE_ROOT=str(root), PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", **extra)
     cmd = [str(python), str(RUNNER_PATH), *args]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=str(root))
+    from flowboard.services.video_export import _low_priority_kwargs
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=str(root),
+                            **(_low_priority_kwargs() if low_priority else {}))
     tail: list[str] = []
     deadline = time.time() + timeout
 
@@ -1272,7 +1278,7 @@ class Job:
     #: start, end, source_url, source_title}
     kind: str = ""
     cut: dict = field(default_factory=dict)
-    #: every mp4 this job rendered: [{media_id, size, sha256, at}] — "📂 Mở lại video đã làm" finds the
+    #: every mp4 this job rendered: [{media_id, size, at}] (sha256 too before 28/12) — "📂 Mở lại video đã làm" finds the
     #: project from a downloaded file (the tag inside it first, these fingerprints second)
     outputs: list[dict] = field(default_factory=list)
     language: str = ""
@@ -2492,7 +2498,7 @@ def _render_remotion(job: Job, ffmpeg: str, src: Path, voice: Optional[Path], bg
 
     def mux(copy_video: bool) -> Optional[str]:
         if voice is None:  # subtitles only: the source as it is (its own sound)
-            cmd = [ffmpeg, "-y", "-v", "error", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?"]
+            cmd = [ffmpeg, "-y", "-v", "error", *_piece_length(job, info.duration), "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?"]
             cmd += ["-c", "copy"] if copy_video else [*_encode_args(ffmpeg), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k"]
             return _run(cmd + ["-movflags", "+faststart", str(nosub)], ENCODE_TIMEOUT_S)
         cmd = [ffmpeg, "-y", "-v", "error", "-i", str(src), "-i", str(voice)]
@@ -2506,7 +2512,10 @@ def _render_remotion(job: Job, ffmpeg: str, src: Path, voice: Optional[Path], bg
         cmd += ["-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(nosub)]
         return _run(cmd, ENCODE_TIMEOUT_S)
 
-    err = mux(True)
+    from flowboard.services import dub_split
+
+    # a part cut by stream copy keeps its lead-in when copied once more, and Remotion would show it: encode that one
+    err = mux(not dub_split.is_copied(src))
     if err or not nosub.is_file() or nosub.stat().st_size == 0:
         err = mux(False)  # odd source codec: re-encode instead of copying
     if err or not nosub.is_file() or nosub.stat().st_size == 0:
@@ -3300,8 +3309,10 @@ def file_sha256(path: Path) -> str:
 
 
 def _record_output(job: Job, path: Path, media_id: str) -> None:
+    """What this export made. The bytes are not hashed any more (28/12: a second read of every finished video): the file
+    carries its job id itself (:func:`output_tag`), and :func:`identify` compares it with the clip's video if need be."""
     try:
-        job.outputs.append({"media_id": media_id, "size": path.stat().st_size, "sha256": file_sha256(path), "at": time.time()})
+        job.outputs.append({"media_id": media_id, "size": path.stat().st_size, "at": time.time()})
         job.outputs = job.outputs[-30:]
     except OSError as exc:  # noqa: BLE001 — a fingerprint is a convenience
         logger.warning("dub: could not fingerprint %s: %s", path, exc)

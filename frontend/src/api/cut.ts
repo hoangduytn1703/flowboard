@@ -71,6 +71,8 @@ export interface CutSession {
   height: number;
   language: string;
   heard: boolean;
+  /** where the words come from: "" = heard (Whisper), "captions" = the YouTube video's own captions */
+  words?: "" | "captions";
   prepared: boolean;
   lines: number;
   rows: DubCutRow[];
@@ -118,6 +120,8 @@ export interface CutStart {
   analyze?: boolean;
   /** "✂️ Tự cắt": download (the words heard behind it, no AI pick); each video then waits for the parts typed / pasted on its card */
   quick?: boolean;
+  /** the links to hear even though they have captions of their own (default: the captions are used) */
+  listen?: string[];
   /** "Tự cắt" (how manual): the parts typed by the seller, seconds */
   rows?: { start: number; end: number; title: string; subtitle?: string }[];
   /** a saved "★ Mẫu chỉnh sửa" (frame, background, sticker, blur boxes…) every part is rendered in; null = raw pieces */
@@ -145,8 +149,11 @@ export const cutNow = (id: string, rows: DubCutRow[], how?: "manual", adjust?: D
 export interface ListRewrite { parts: { start: number; end: number | null; title: string; subtitle: string }[]; notes: string[] }
 export const rewriteCutList = (text: string, durationS: number) =>
   post<ListRewrite>("/api/cut/format-list", { text, duration_s: durationS });
-/** Hear the words now (Whisper, in the background) / stop hearing. */
-export const hearCut = (id: string, on: boolean) => post<CutSession>(`/api/cut/sessions/${id}/hear`, { on });
+/** Hear the words now (Whisper, in the background) / stop hearing. ``again``: also when the captions gave them already. */
+export const hearCut = (id: string, on: boolean, again = false) => post<CutSession>(`/api/cut/sessions/${id}/hear`, { on, ...(again ? { again } : {}) });
+/** Does this YouTube link have captions in the language spoken? ``known`` false = YouTube did not say. */
+export interface LinkCaptions { known: boolean; has: boolean; language: string; duration_s: number }
+export const linkCaptions = (url: string) => api<LinkCaptions>(`/api/cut/captions?url=${encodeURIComponent(url)}`);
 export const isHearing = (s: CutSession) => s.hear === "wait" || s.hear === "run";
 export const stopCut = (id: string) => post<CutSession>(`/api/cut/sessions/${id}/stop`, {});
 export const cutAgain = (id: string) => post<CutSession>(`/api/cut/sessions/${id}/again`, {});

@@ -226,8 +226,9 @@ def _host_allowed(url: str) -> bool:
 
 
 def _run_ytdlp(url: str, media_id: str, max_duration_s: Optional[float] = None,
-               stop: Optional[Any] = None) -> tuple[Optional[Path], str, str]:
-    """Download ``url`` as ``<media_id>.mp4`` (≤ 720p, any size; longer than ``max_duration_s`` is refused before the
+               stop: Optional[Any] = None, info_path: Optional[Path] = None) -> tuple[Optional[Path], str, str]:
+    """(``info_path``: yt-dlp also writes what it knows of the video there — its captions, services/captions.)
+    Download ``url`` as ``<media_id>.mp4`` (≤ 720p, any size; longer than ``max_duration_s`` is refused before the
     download). Returns ``(path, title, error_tail)``. yt-dlp is this machine's or the agent's own copy (services/ytdlp)."""
     import subprocess
 
@@ -259,6 +260,7 @@ def _run_ytdlp(url: str, media_id: str, max_duration_s: Optional[float] = None,
         "--merge-output-format", "mp4",
         "--print", "after_move:title::%(title)s",
         "-o", str(out_dir / f"{media_id}.%(ext)s"),
+        *(["--write-info-json", "-o", f"infojson:{str(info_path).removesuffix('.info.json')}"] if info_path is not None else []),
         url,
     ]
     try:

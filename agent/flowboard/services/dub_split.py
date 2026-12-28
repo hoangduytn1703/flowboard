@@ -268,8 +268,9 @@ class PartCuts:
 
     def __init__(self, ffmpeg: str, src: Path, rows: list[dict[str, Any]], tag: str, stop: Optional[Any] = None,
                  copy: bool = False) -> None:
-        """``copy`` = these pieces are only the raw material of an export that follows (a template is put on
-        them): cut by stream copy when the source allows (:func:`copy_ready`) — ``copied`` says which were."""
+        """``copy`` = cut by stream copy when the source allows (:func:`copy_ready`) — ``copied`` says which were.
+        For pieces read by the tools here: the exports, the editor (what leaves the app goes through
+        :func:`outgoing`)."""
         from concurrent.futures import ThreadPoolExecutor
 
         self.ids = [uuid.uuid4().hex for _ in rows]
@@ -340,15 +341,16 @@ def _cut_copy(ffmpeg: str, src: Path, start: float, end: float, dst: Path, tag: 
     """The piece [start, end] by STREAM COPY — no encode: a fraction of a second instead of seconds, and no loss.
     The file starts at the key frame before ``start`` and carries an edit list, so ffmpeg (the export, the
     filmstrip, Whisper's sound) and browsers play it from ``start`` — measured 27/12 against the exact cut: the
-    same frames, at most one more at the head. A player that ignores edit lists would show the lead-in, so this is
-    only for a piece that is exported again right away (:class:`PartCuts` ``copy``). False = not done (the caller
-    cuts the exact way); "Dừng" raises like :func:`_cut`."""
+    same frames, at most one more at the head. A player that ignores edit lists would show the lead-in, so the file
+    says what it is (:data:`COPY_MARK`) and :func:`outgoing` encodes it before it leaves the app. False = not done
+    (the caller cuts the exact way); "Dừng" raises like :func:`_cut`."""
     from flowboard.services.proc import Stopped, remove_soon, run_stoppable
     from flowboard.services.video_export import probe_clip
 
     want = end - start
     cmd = [ffmpeg, "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{want:.3f}",
-           "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-metadata", f"comment={tag}", "-movflags", "+faststart", str(dst)]
+           "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-metadata", f"comment={tag}{COPY_MARK}{want:.3f}",
+           "-movflags", "+faststart", str(dst)]
     try:
         proc = run_stoppable(cmd, CUT_TIMEOUT_S, stop or (lambda: False))
     except Stopped:
@@ -362,6 +364,67 @@ def _cut_copy(ffmpeg: str, src: Path, start: float, end: float, dst: Path, tag: 
         dst.unlink(missing_ok=True)
         return False
     return True
+
+
+#: ends the comment of a piece cut by stream copy, followed by the seconds asked for
+COPY_MARK = ":copy="
+#: finished copies of such pieces (``<media>/out``) are kept this long: "⬇ Tải" twice encodes once
+OUT_KEEP_S = 24 * 3600
+_out_locks: dict[str, threading.Lock] = {}
+
+
+def _copy_mark(path: Path) -> Optional[tuple[str, float]]:
+    """``(tag, seconds)`` of a piece cut by stream copy, None for any other video."""
+    import os
+    import shutil
+
+    probe = shutil.which("ffprobe")
+    if probe is None:
+        return None
+    try:
+        out = subprocess.run([probe, "-v", "error", "-show_entries", "format_tags=comment", "-of", "default=nw=1:nk=1", str(path)],
+                             capture_output=True, timeout=60, **({"creationflags": 0x08000000} if os.name == "nt" else {}))
+        tag, mark, seconds = out.stdout.decode("utf-8", "replace").strip().rpartition(COPY_MARK)
+        return (tag, float(seconds)) if mark else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def is_copied(path: Path) -> bool:
+    return _copy_mark(path) is not None
+
+
+def outgoing(path: Path, stop: Optional[Any] = None) -> Path:
+    """The file to hand out of the app (saved to a folder, posted) for the video at ``path``: the video itself, except
+    for a part that was cut and never exported — that piece was cut by stream copy (instant), and is encoded now, to
+    the frame, for players that would show its lead-in."""
+    import os
+
+    mark = _copy_mark(path)
+    if mark is None:
+        return path
+    folder = path.parent / "out"
+    folder.mkdir(parents=True, exist_ok=True)
+    dst = folder / path.name
+    with _out_locks.setdefault(str(dst), threading.Lock()):
+        try:
+            if dst.stat().st_mtime >= path.stat().st_mtime:
+                return dst
+        except OSError:
+            pass
+        for old in folder.glob("*.mp4"):
+            try:
+                if time.time() - old.stat().st_mtime > OUT_KEEP_S:
+                    old.unlink()
+            except OSError:
+                pass
+        tmp = folder / f"{path.stem}.part.mp4"
+        try:
+            _cut(dub._ffmpeg(), path, 0.0, mark[1], tmp, mark[0], stop)
+            os.replace(tmp, dst)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return dst
 
 
 def _cut(ffmpeg: str, src: Path, start: float, end: float, dst: Path, tag: str, stop: Optional[Any] = None) -> None:

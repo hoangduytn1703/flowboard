@@ -193,7 +193,7 @@ def test_an_analysed_video_is_ready_before_it_is_heard(monkeypatch):
     def fetched(x):  # the download + probe only (analysed videos are not heard here)
         x.duration_s, x.prepared = 95.0, True
 
-    def fake_hear(x, *, progress, stop):
+    def fake_hear(x, *, progress, stop, behind=False):
         progress(27)
         while not go["now"] and not stop():
             time.sleep(0.02)
@@ -243,7 +243,7 @@ def test_hearing_can_be_skipped_and_started_again(monkeypatch):
     s.prepared, s.duration_s, s.status = True, 60.0, "review"
     calls: list[int] = []
 
-    def fake_hear(x, *, progress, stop):
+    def fake_hear(x, *, progress, stop, behind=False):
         calls.append(1)
         progress(10)
         while not stop():

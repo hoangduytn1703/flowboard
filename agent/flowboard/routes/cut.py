@@ -22,7 +22,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from flowboard.services import dub, video_cut
+from flowboard.services import captions, dub, video_cut
 
 router = APIRouter(prefix="/api/cut", tags=["cut"])
 
@@ -51,6 +51,8 @@ class StartBody(BaseModel):
     analyze: bool = False
     #: "✂️ Cắt luôn": download only (never heard, no AI); each video then waits for the parts the seller types / pastes
     quick: bool = False
+    #: the links (as sent in ``links``) to hear even though they have captions of their own — default: those are used
+    listen: list[str] = Field(default_factory=list, max_length=video_cut.MAX_LINKS)
     prompt: str = Field(default="", max_length=8000)
     #: the language of the titles the AI writes ("" = what the request says, else Vietnamese)
     title_lang: str = Field(default="", max_length=40)
@@ -95,6 +97,8 @@ class CutBody(BaseModel):
 class HearBody(BaseModel):
     #: true = hear the words now (Whisper, in the background); false = stop / skip it
     on: bool = True
+    #: also when the words are there already, from the video's own captions ("🎧 Nghe lại")
+    again: bool = False
 
 
 class IdsBody(BaseModel):
@@ -137,6 +141,12 @@ def put_prompts(body: PromptsBody) -> list[dict[str, str]]:
     return video_cut.save_prompts([p.model_dump() for p in body.prompts])
 
 
+@router.get("/captions")
+def get_captions(url: str = Query(max_length=2000)) -> dict[str, Any]:
+    """Does this YouTube link have captions in the language spoken? (the form asks as soon as it is pasted)"""
+    return captions.available(url)
+
+
 @router.post("/sessions", status_code=201)
 def start(body: StartBody) -> dict[str, Any]:
     try:
@@ -148,7 +158,7 @@ def start(body: StartBody) -> dict[str, Any]:
                                        prompt=body.prompt, min_s=body.min_s, max_s=body.max_s, max_parts=body.max_parts,
                                        review=body.review, channel_id=body.channel_id, look=look,
                                        title_lang=body.title_lang, rows=[r.model_dump() for r in body.rows], analyze=body.analyze,
-                                       quick=body.quick)
+                                       quick=body.quick, listen=body.listen)
     except video_cut.CutError as exc:
         raise HTTPException(400, str(exc))
     return {"run_id": run_id, "sessions": [video_cut.public(s, brief=True) for s in made]}
@@ -206,7 +216,7 @@ def hear(session_id: str, body: HearBody) -> dict[str, Any]:
     if body.on:
         if not video_cut.status()["whisper"]:
             raise HTTPException(400, "Máy này chưa có gói nghe lời (Whisper) — cài ở Cài đặt → 🖥 Máy này → Gói lồng tiếng.")
-        video_cut.hear_later(s)
+        video_cut.hear_later(s, again=body.again)
     else:
         video_cut.hear_skip(s)
     return video_cut.public(s, brief=True)

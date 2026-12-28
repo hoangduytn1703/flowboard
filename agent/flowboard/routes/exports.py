@@ -33,8 +33,8 @@ from starlette.background import BackgroundTask
 
 from flowboard.db import get_session
 from flowboard.db.models import Board, Node
+from flowboard.services import dub_split, zip_save
 from flowboard.services import media as media_service
-from flowboard.services import zip_save
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ def download_zip(ids: str = Query(..., description="comma-separated clip (board)
                 while name in used:
                     name = name.replace(".mp4", "_.mp4")
                 used.add(name)
-                zf.write(path, arcname=name)
+                zf.write(dub_split.outgoing(Path(path)), arcname=name)
                 added.append(bid)
     except Exception:
         Path(tmp).unlink(missing_ok=True)
