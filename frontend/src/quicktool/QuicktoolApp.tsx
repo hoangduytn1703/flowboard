@@ -288,6 +288,15 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
       setScanning(false);
     }
   }
+  // "🗑 Xoá bớt video cũ" of a disk-full error leads here (?scan=1): measured at once, the heaviest clips first
+  const wantScan = params.get("scan") === "1";
+  useEffect(() => {
+    if (!wantScan) return;
+    navigate("/clips", { replace: true });
+    chooseTab("done");
+    void runStorageScan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantScan]);
   // While the queue runs, the cards keep up with the clip being worked on.
   useEffect(() => {
     if (!queue.running) return;
@@ -302,6 +311,8 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
   const productParam = params.get("product");
 
   const all = (summaries ?? []).slice().reverse();
+  // Measured ("🔍 Quét bộ nhớ") = looking for what to delete: the heaviest first
+  if (scan) all.sort((a, b) => (scan.by_board[String(b.id)] ?? 0) - (scan.by_board[String(a.id)] ?? 0));
   // Only finished clips whose video plays here are "my clips"; the rest wait in their own tabs.
   const groups = {
     done: all.filter((b) => clipReady(b.summary)),
@@ -398,6 +409,7 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
     setPicked(new Set());
     setConfirmDelete(false);
     setDeleting(false);
+    window.setTimeout(() => void getDiskStatus().then(setDisk).catch(() => {}), 3000); // the files go in the background
     setSummaries(await listBoardSummaries().catch(() => []));
     if (failed) toast.error(`Không xoá được ${failed}/${ids.length} clip.`);
     else toast.success(`Đã xoá ${ids.length} clip.`);
@@ -504,10 +516,15 @@ function Library({ templates }: { templates: BoardTemplate[] }) {
             {autoMessage ? ` · ${autoMessage}` : ""}
           </div>
         )}
+        {scan && tab === "done" && list.length > 0 && (
+          <div className="qt-banner">
+            Đang xếp clip nặng nhất lên trước. Bấm ảnh để chọn các clip không cần nữa rồi bấm Xoá.
+            <button type="button" className="qt-link" onClick={() => setScan(null)}>Xếp mới nhất trước</button>
+          </div>
+        )}
         {disk?.low && (
           <div className="qt-banner qt-banner--warn">
-            ⚠ Ổ đĩa máy này sắp hết chỗ — chỉ còn {fmtBytes(disk.free)} trống. Bấm "🔍 Quét bộ nhớ" để xem clip nào
-            đang chiếm nhiều dung lượng rồi xoá bớt clip cũ không cần nữa.
+            ⚠ Ổ đĩa máy này sắp hết chỗ, chỉ còn {fmtBytes(disk.free)} trống.{!scan && " Bấm “🔍 Quét bộ nhớ” để xem clip nào nặng nhất rồi xoá bớt clip cũ không cần nữa."}
           </div>
         )}
         {summaries !== null && (groups.draft.length > 0 || groups.missing.length > 0) && (

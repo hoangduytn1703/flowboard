@@ -2445,6 +2445,18 @@ button:disabled {
 .toast__body { flex: 1; min-width: 0; }
 .toast__title { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--toast-color); }
 .toast__msg { margin-top: 2px; font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; max-height: 9em; overflow-y: auto; }
+.toast__copy {
+  margin: 8px 8px 0 0;
+  padding: 5px 12px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  background: color-mix(in srgb, var(--toast-color) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--toast-color) 55%, transparent);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.toast__copy:hover { background: color-mix(in srgb, var(--toast-color) 32%, transparent); }
 .toast__close {
   flex: none;
   padding: 0 2px;

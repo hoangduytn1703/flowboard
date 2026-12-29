@@ -30,6 +30,7 @@ export const TOAST_MS = 1500;
  */
 export function toastMs(kind: ToastKind, text: string): number {
   if (kind === "success" || kind === "info") return text.length > 70 ? 3000 : TOAST_MS;
+  if (text.includes("(mã lỗi ") || /ổ đĩa .*đã đầy/i.test(text)) return 20000; // time to press its button
   return Math.min(9000, Math.max(3500, 1500 + text.length * 55));
 }
 

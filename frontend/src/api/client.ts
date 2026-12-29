@@ -95,7 +95,7 @@ export async function extractErrorMessage(res: Response): Promise<string> {
     try {
       detail = await res.text();
     } catch {
-      return `${res.status} ${res.statusText}`;
+      return statusMessage(res);
     }
   }
   const inner =
@@ -116,7 +116,25 @@ export async function extractErrorMessage(res: Response): Promise<string> {
       // fall through
     }
   }
-  return `${res.status} ${res.statusText}`;
+  return statusMessage(res);
+}
+
+/** An answer without words of its own ("502 Bad Gateway" from the dev proxy, a crash page). */
+function statusMessage(res: Response): string {
+  const raw = `${res.status} ${res.statusText}`;
+  return humanizeBackendError(raw) ?? raw;
+}
+
+/** The "mã lỗi" the agent puts in the message of an error nobody planned for (services/error_report.py), or "". */
+export const errorIdOf = (message: string): string => /mã lỗi ([0-9A-F]{6})\b/.exec(message)?.[1] ?? "";
+
+/** The whole report behind such a code; the message itself when the agent has restarted since. */
+export async function errorReport(message: string): Promise<string> {
+  try {
+    return (await api<{ report: string }>(`/api/app/errors/${errorIdOf(message)}`)).report;
+  } catch {
+    return message;
+  }
 }
 
 export interface WsStats {

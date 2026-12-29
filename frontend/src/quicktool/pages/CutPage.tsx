@@ -9,6 +9,7 @@ import {
 } from "../../api/dub";
 import { TickRange } from "../../components/TickRange";
 import { StopButton } from "../../components/StopButton";
+import { FreeUpButton } from "../../components/FreeUpSpace";
 import {
   cutAgain, cutNow, deleteCutSessions, getCutStatus, hearCut, isBusy, isHearing, LENGTHS, listCutParts, listCutSessions,
   listCutPrompts, pipeText, startCut, stopCut, suggestCut,
@@ -464,7 +465,7 @@ function SessionCard({ s, picked, onPick, focused, cardRef, onChanged, onEdit, o
           <span>{s.stopping ? "Đang dừng…" : `${s.phase}${s.status !== "queued" ? ` · ${s.progress}%` : ""}`}</span>
         </div>
       )}
-      {s.status === "error" && s.error && <p className="ct__err">⚠ {s.error}</p>}
+      {s.status === "error" && s.error && <p className="ct__err">⚠ {s.error} <FreeUpButton message={s.error} /></p>}
       {s.prepared && !busy && hearing && (
         <div className="ct-hear" role="status">
           <span className="ct-hear__dot" aria-hidden="true" />

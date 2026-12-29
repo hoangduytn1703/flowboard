@@ -37,7 +37,7 @@ from sqlmodel import select
 from flowboard.db import get_session
 from flowboard.db.models import Asset, Board, Node
 from flowboard.services import media as media_service
-from flowboard.services import dub_addon, dub_decor, dub_names, dub_remotion, key_moments, sfx, tts, ytdlp
+from flowboard.services import disk, dub_addon, dub_decor, dub_names, dub_remotion, key_moments, sfx, tts, ytdlp
 from flowboard.services.free_translate import CJK
 from flowboard.services.llm import run_llm
 from flowboard.services.llm.base import LLMError
@@ -2709,10 +2709,10 @@ def _run_job(job: Job, render: bool) -> None:
         else:
             job.status, job.phase = "review", "Xem lại bản dịch rồi bấm Render"
     except DubError as exc:
-        job.status, job.error = "error", str(exc)
+        job.status, job.error = "error", disk.why(str(exc), media_service.MEDIA_CACHE_DIR)
         logger.warning("dub: job %s failed: %s", job.id, exc)
     except Exception as exc:  # noqa: BLE001 — a job must never die silently
-        job.status, job.error = "error", f"{type(exc).__name__}: {exc}"
+        job.status, job.error = "error", disk.why(f"{type(exc).__name__}: {exc}", media_service.MEDIA_CACHE_DIR)
         logger.exception("dub: job %s crashed", job.id)
     finally:
         early = getattr(job, "_early_voice", None)
@@ -2734,7 +2734,7 @@ def _run_job(job: Job, render: bool) -> None:
                 render_job(job, **again)
                 requeued = True
             except DubError as exc:
-                job.status, job.error = "error", str(exc)
+                job.status, job.error = "error", disk.why(str(exc), media_service.MEDIA_CACHE_DIR)
         if not requeued:
             persist(job)
             _settle_piece(job)

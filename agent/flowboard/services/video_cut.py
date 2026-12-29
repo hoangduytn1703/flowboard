@@ -34,7 +34,7 @@ from sqlmodel import select
 
 from flowboard.db import get_session
 from flowboard.db.models import Asset, Board
-from flowboard.services import captions, dub, dub_names, dub_split, file_store
+from flowboard.services import captions, disk, dub, dub_names, dub_split, file_store
 from flowboard.services import media as media_service
 from flowboard.services.llm import run_llm
 from flowboard.services.llm.base import LLMError
@@ -452,6 +452,9 @@ def start(*, links: list[str], media: list[dict[str, Any]], how: str = "ai", pro
         raise CutError("Dán ít nhất một link video hoặc chọn một file")
     if len(items) > MAX_LINKS:
         raise CutError(f"Tối đa {MAX_LINKS} video một lần")
+    full = disk.problem(media_service.MEDIA_CACHE_DIR)
+    if full:
+        raise CutError(full[0].upper() + full[1:])
     busy = [s for s in sessions() if s.status in ("queued", "running")]
     if len(busy) + len(items) > MAX_QUEUE:
         raise CutError(f"Đang có {len(busy)} video chờ cắt — đợi bớt rồi thêm tiếp")
@@ -576,10 +579,10 @@ def _run(s: Session) -> None:
         else:
             _cut_all(s, s.rows, base=70)
     except (CutError, dub.DubError, dub_split.SplitError) as exc:
-        s.status, s.error = "error", str(exc)
+        s.status, s.error = "error", disk.why(str(exc), media_service.MEDIA_CACHE_DIR)
         logger.warning("video_cut: session %s failed: %s", s.id, exc)
     except Exception as exc:  # noqa: BLE001 — never die silently
-        s.status, s.error = "error", f"{type(exc).__name__}: {exc}"
+        s.status, s.error = "error", disk.why(f"{type(exc).__name__}: {exc}", media_service.MEDIA_CACHE_DIR)
         logger.exception("video_cut: session %s crashed", s.id)
     finally:
         persist(s)
@@ -1139,9 +1142,9 @@ def cut(s: Session, rows: Any, how: Optional[str] = None, adjust: Any = None, sp
         try:
             _cut_all(s, rows, base=0)
         except (CutError, dub.DubError, dub_split.SplitError) as exc:
-            s.status, s.error = "error", str(exc)
+            s.status, s.error = "error", disk.why(str(exc), media_service.MEDIA_CACHE_DIR)
         except Exception as exc:  # noqa: BLE001
-            s.status, s.error = "error", f"{type(exc).__name__}: {exc}"
+            s.status, s.error = "error", disk.why(f"{type(exc).__name__}: {exc}", media_service.MEDIA_CACHE_DIR)
             logger.exception("video_cut: cutting %s crashed", s.id)
         finally:
             persist(s)

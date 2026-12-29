@@ -1,3 +1,4 @@
+import { FreeUpButton } from "../../components/FreeUpSpace";
 import { StopButton } from "../../components/StopButton";
 /** The dubbing job's progress as one big ring around the logo: the arc grows with the percentage and the
  *  colour walks orange → green → blue with it; an error turns everything red. Purely presentational —
@@ -61,7 +62,7 @@ export function ProgressRing({
       <h3 className="qt-dubring__title">{title}</h3>
       {hint && <small className="qt-dubring__hint">{hint}</small>}
       <div className="qt-dubring__phase">
-        {error ? <span className="qt-dubring__err">{message || "Có lỗi xảy ra"}</span> : phase || (waiting ? "Chờ đến lượt…" : "Đang xử lý…")}
+        {error ? <span className="qt-dubring__err">{message || "Có lỗi xảy ra"} <FreeUpButton message={message} /></span> : phase || (waiting ? "Chờ đến lượt…" : "Đang xử lý…")}
       </div>
       {onStop && <StopButton stopping={stopping} onStop={onStop} />}
     </section>

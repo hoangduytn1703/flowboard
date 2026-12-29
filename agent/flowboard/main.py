@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Header, Request as FastAPIRequest
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InterfaceError, OperationalError
 
 from flowboard.config import EXTENSION_WS_PORT, WS_HOST
 from flowboard.db import get_session, init_db, read_cache
@@ -42,7 +42,7 @@ from flowboard.routes import assistant as assistant_route
 from flowboard.routes import autopilot as autopilot_route
 from flowboard.routes import app as app_route
 from flowboard.routes import voices as voices_route
-from flowboard.services import op_tracker
+from flowboard.services import error_report, op_tracker
 from flowboard.services.account_pool import account_pool
 from flowboard.routes import history as history_route
 from flowboard.routes import prompt_library as prompt_library_route
@@ -219,12 +219,22 @@ def _data_down(text: str) -> JSONResponse:
     return JSONResponse({"detail": text, "code": "data_down"}, status_code=503)
 
 
+@app.exception_handler(InterfaceError)
 @app.exception_handler(OperationalError)
-async def _database_error(_request: FastAPIRequest, exc: OperationalError):
+async def _database_error(_request: FastAPIRequest, exc: Exception):
     if not accounts.is_data_down(exc):
         raise exc
     logger.warning("database unreachable: %s", str(exc)[:500])
     return _data_down(accounts.data_down_text(exc))
+
+
+@app.exception_handler(Exception)
+async def _unplanned_error(request: FastAPIRequest, exc: Exception):
+    """Anything nobody caught, the middlewares' own errors included: the page says why (services/error_report) instead of
+    "500 Internal Server Error". The traceback still goes to the log."""
+    if accounts.is_data_down(exc):
+        return _data_down(accounts.data_down_text(exc))
+    return JSONResponse(error_report.record(exc, request.method, request.url.path), status_code=500)
 
 
 app.add_middleware(

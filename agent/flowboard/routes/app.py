@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from flowboard import config
-from flowboard.services import app_env
+from flowboard.services import app_env, error_report
 from flowboard.services import machine
 from flowboard.services import zip_save
 
@@ -33,6 +33,15 @@ def _storage_root() -> Path:
     from flowboard import accounts
 
     return Path(getattr(accounts, "_ROOT_STORAGE", config.STORAGE_DIR))
+
+
+@router.get("/errors/{error_id}")
+def error(error_id: str) -> dict[str, str]:
+    """The whole report behind a "mã lỗi" on screen, for its "📋 Copy lỗi" button."""
+    text = error_report.get(error_id)
+    if text is None:
+        raise HTTPException(404, "Không còn chi tiết của lỗi này (DFlow đã khởi động lại) — xem agent.log.")
+    return {"report": text}
 
 
 @router.get("/status")

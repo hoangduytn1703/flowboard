@@ -247,6 +247,11 @@ def fetch_video(text: str, media_id: str, out_dir: Path, *, max_duration_s: Opti
 
     if not _host_allowed(url):
         raise FetchError("Link phải là TikTok, Douyin, YouTube, Bilibili, Instagram, Facebook hoặc X")
+    from flowboard.services import disk
+
+    full = disk.problem(out_dir)
+    if full:
+        raise FetchError(full)
     out_dir.mkdir(parents=True, exist_ok=True)
     attempt = 1
     while True:
@@ -255,6 +260,10 @@ def fetch_video(text: str, media_id: str, out_dir: Path, *, max_duration_s: Opti
                                **({"info_path": info_path} if info_path is not None else {}))
         except FetchError as exc:
             error = STOPPED if stop is not None and stop() else str(exc)
+            full = disk.problem(out_dir, disk.OUT_OF_ROOM) if error != STOPPED else None
+            if full:  # it filled up on the way: whatever the tool said, this is why — and trying again cannot help
+                _drop_partial(out_dir, media_id)
+                raise FetchError(full) from exc
             if attempt >= TRIES or not passing_failure(error):
                 _drop_partial(out_dir, media_id)
                 if attempt >= TRIES:

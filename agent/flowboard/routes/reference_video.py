@@ -282,6 +282,10 @@ def _run_ytdlp(url: str, media_id: str, max_duration_s: Optional[float] = None,
         return None, "", f"không chạy được yt-dlp: {exc}"
     stdout = proc.stdout.decode("utf-8", "replace")
     stderr = proc.stderr.decode("utf-8", "replace").strip()
+    if info_path is not None and proc.returncode != 0 and "metadata to JSON file" in stderr:
+        # only the captions are in there: a video is not lost for them (it is heard instead)
+        logger.warning("reference-video: yt-dlp could not write %s — downloading without it", info_path)
+        return _run_ytdlp(url, media_id, max_duration_s, stop)
     title = next((line.split("title::", 1)[1].strip() for line in stdout.splitlines() if "title::" in line), "")
     path = next((p for p in out_dir.glob(f"{media_id}.*") if p.suffix.lower() in (".mp4", ".webm", ".mov", ".mkv")), None)
     # yt-dlp skips a video the filter refuses and still exits 0; with --print it does not always say why (seen on
