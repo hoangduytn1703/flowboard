@@ -127,6 +127,8 @@ export interface DubLayout {
   texts?: DubText[];
   /** brightness / contrast / saturation of the video itself (null = untouched) */
   adjust?: DubAdjust | null;
+  /** "Giãn / thu video": the video itself wider / taller than its own shape (null = its own shape) */
+  stretch?: DubStretch | null;
   /** "Tốc độ": the export plays this much faster / slower than the source (0.8–3, 1 = as it is) */
   speed?: number;
   /** "Âm lượng": the export's sound this much louder / quieter (0–3, 1 = as it is) */
@@ -205,6 +207,8 @@ export interface DubText {
   weight: number;
   italic: boolean;
   underline: boolean;
+  /** without a box: the outline round the letters ("Viền"); off = plain words */
+  edge: boolean;
   /** 0 = the whole clip, else only its first seconds */
   secs: number;
 }
@@ -229,7 +233,7 @@ export function normText(raw: Partial<DubText> | null | undefined): DubText {
     role, on: raw?.on ?? true, text: String(raw?.text ?? ""),
     x: within(raw?.x, 0.02, 0.98, d.x), y: within(raw?.y, 0.03, 0.97, d.y), size: within(raw?.size, 0.5, 4, d.size),
     color: hexOr(raw?.color, d.color), bg: raw?.bg === undefined ? d.bg : raw.bg ? hexOr(raw.bg, "") : "",
-    w: within(raw?.w, 0.2, 0.96, 0.86), bold: raw?.bold ?? true, weight: within(raw?.weight, 0.3, 2.5, 1), italic: raw?.italic ?? false, underline: raw?.underline ?? false,
+    w: within(raw?.w, 0.2, 0.96, 0.86), bold: raw?.bold ?? true, weight: within(raw?.weight, 0.3, 2.5, 1), italic: raw?.italic ?? false, underline: raw?.underline ?? false, edge: raw?.edge ?? true,
     secs: within(raw?.secs, 0, 3600, 0),
   };
 }
@@ -266,6 +270,18 @@ export function normAdjust(raw: Partial<DubAdjust> | null | undefined): DubAdjus
     saturation: within(raw.saturation, ...ADJUST_RANGE.saturation, 1),
   };
   return Object.values(out).every((v) => Math.abs(v - 1) < 0.005) ? null : out;
+}
+
+/** "Giãn / thu video": width and height × what the output format gave the video, each on its own; ``ax`` / ``ay`` say
+ * which way it grows (the opposite edge stays). Text, subtitles, blur boxes and the sticker are never stretched. */
+export interface DubStretch { w: number; h: number; ax: "both" | "left" | "right"; ay: "both" | "up" | "down" }
+export const STRETCH_MIN = 0.5, STRETCH_MAX = 3;
+/** null when nothing is changed — mirrors services/dub.normalize_stretch */
+export function normStretch(raw: Partial<DubStretch> | null | undefined): DubStretch | null {
+  if (!raw) return null;
+  const w = within(raw.w, STRETCH_MIN, STRETCH_MAX, 1), h = within(raw.h, STRETCH_MIN, STRETCH_MAX, 1);
+  if (Math.abs(w - 1) < 0.005 && Math.abs(h - 1) < 0.005) return null;
+  return { w, h, ax: raw.ax === "left" || raw.ax === "right" ? raw.ax : "both", ay: raw.ay === "up" || raw.ay === "down" ? raw.ay : "both" };
 }
 
 export interface DubFrame {
@@ -381,7 +397,7 @@ export function normLayout(raw: Partial<DubLayout> | null | undefined): DubLayou
   const r = { ...DEFAULT_LAYOUT, ...(raw ?? {}) };
   const blurs = layoutBlurs(r);
   return { x: r.x, y: r.y, scale: r.scale, w: r.w ?? null, blur: blurs[0] ?? null, blurs, canvas: normCanvas(r.canvas),
-           frame: r.frame ?? null, mascot: r.mascot ?? null, texts: normTexts(r.texts), adjust: normAdjust(r.adjust), speed: normSpeed(r.speed),
+           frame: r.frame ?? null, mascot: r.mascot ?? null, texts: normTexts(r.texts), adjust: normAdjust(r.adjust), stretch: normStretch(r.stretch), speed: normSpeed(r.speed),
            volume: normVolume(r.volume), subfont: normSubFont(r.subfont), reveal: normReveal(r.reveal) };
 }
 

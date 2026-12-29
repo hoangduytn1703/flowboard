@@ -13,6 +13,7 @@ import { TickRange } from "../../../components/TickRange";
 import { BatchProgress, batchSummary, type BatchRun } from "./BatchProgress";
 import { ExportCover } from "./ExportCover";
 import { FormatBar, sourceBoxToFrame } from "./FormatBar";
+import { StretchPane } from "./StretchPane";
 import { platformOf, type PlatformKey } from "./platforms";
 import { LookPresets } from "./LookPresets";
 import { cleanLook, effectiveLayout, splitText, type GeomPatch } from "./cues";
@@ -732,7 +733,7 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
     const nBlurs = layoutBlurs(doc.layout).length;
     const nTexts = (doc.layout.texts ?? []).filter((x) => x.on).length;
     const parts = ["vị trí / cỡ / độ rộng phụ đề", "kiểu chữ", nBlurs ? `${nBlurs} vùng mờ` : "",
-                   nTexts ? `${nTexts} lớp chữ (tiêu đề của video nào theo video đó)` : "", doc.layout.adjust ? "sáng tối / màu" : "",
+                   nTexts ? `${nTexts} lớp chữ (tiêu đề của video nào theo video đó)` : "", doc.layout.adjust ? "sáng tối / màu" : "", doc.layout.stretch ? "giãn / thu video" : "",
                    speed !== 1 ? `tốc độ ${speedLabel(speed)}` : "", volume !== 1 ? `âm lượng ${volumeLabel(volume)}` : "",
                    doc.layout.canvas ? `khung xuất ${doc.layout.canvas.aspect}` : "", doc.layout.frame ? "khung" : "",
                    doc.layout.mascot?.media_id ? "nhân vật" : "", doc.highlights.on ? "nhấn chữ quan trọng (AI chọn chỗ riêng cho từng clip)" : "",
@@ -937,6 +938,8 @@ export function DubEditor({ job, status, onJob, onClose, siblings = [], onSwitch
               <>
                 <FormatBar layout={doc.layout} srcW={srcW} srcH={srcH} readOnly={readOnly} onLayout={setLayout}
                            platform={platform} onPlatform={setPlatform} />
+                <StretchPane key={job.job_id} layout={doc.layout} srcW={srcW} srcH={srcH} readOnly={readOnly}
+                             onStretch={(s, key) => setLayout({ ...docRef.current.layout, stretch: s }, key)} />
                 <AdjustPane adjust={doc.layout.adjust} readOnly={readOnly}
                             onAdjust={(a, key) => setLayout({ ...docRef.current.layout, adjust: a }, key)} />
               </>

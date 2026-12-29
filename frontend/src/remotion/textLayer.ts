@@ -21,6 +21,8 @@ export interface DubTextSpec {
   weight?: number;
   italic?: boolean;
   underline?: boolean;
+  /** without a box: the outline round the letters; false = plain words */
+  edge?: boolean;
   /** 0 = the whole clip, else only its first seconds */
   secs: number;
 }
@@ -66,7 +68,7 @@ export function textLayerCss(x: DubTextSpec, frameH: number, fontFamily = "Arial
     whiteSpace: "pre-wrap", wordBreak: "break-word", color: x.color,
     ...(x.bg
       ? { background: x.bg, padding: `${font * 0.2}px ${font * 0.3}px` }
-      : { textShadow: `-${o}px -${o}px 0 ${edge}, ${o}px -${o}px 0 ${edge}, -${o}px ${o}px 0 ${edge}, ${o}px ${o}px 0 ${edge}, 0 ${o}px ${o * 1.5}px ${edge}` }),
+      : x.edge === false ? {} : { textShadow: `-${o}px -${o}px 0 ${edge}, ${o}px -${o}px 0 ${edge}, -${o}px ${o}px 0 ${edge}, ${o}px ${o}px 0 ${edge}, 0 ${o}px ${o * 1.5}px ${edge}` }),
   };
 }
 

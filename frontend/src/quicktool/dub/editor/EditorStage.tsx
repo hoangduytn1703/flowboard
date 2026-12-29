@@ -6,7 +6,7 @@ import { Player, type PlayerRef } from "@remotion/player";
 import { DEFAULT_BLUR, emphasisY, layoutBlurs, withBlurs, type DubBlur, type DubHighlights, type DubLayout, type DubSubFont, type SubLook } from "../../../api/dub";
 import { mediaUrl } from "../../../api/client";
 import { DUB_FPS, DubSubtitles, emphasisAt, emphasisFont, zoomAt, type DubLayoutSpec, type DubRemotionStyle } from "../../../remotion/DubSubtitles";
-import { canvasRect, gridCss } from "../../../remotion/canvasGeom";
+import { canvasRect, gridCss, pictureBox } from "../../../remotion/canvasGeom";
 import { adjustCss, textLayerCss, textShownAt } from "../../../remotion/textLayer";
 import { chunkAt, effectiveLayout, revealAt, splitAll, W_MAX, W_MIN, type EditCue } from "./cues";
 import { DeviceChrome } from "./DeviceChrome";
@@ -298,6 +298,8 @@ export const EditorStage = forwardRef<StageHandle, {
   // a whole video in the format: its place, and what fills the rest (colour / grid / uploaded picture or video)
   const wholeFit = canvas && canvas.fit !== "crop" ? canvas.fit : null;
   const wholeRect = wholeFit && srcW > 0 && srcH > 0 ? canvasRect(srcW, srcH, frameW, frameH, canvas) : null;
+  // "Giãn / thu video": the whole source at its stretched place, the frame cutting what goes past it
+  const pulled = layout.stretch && srcW > 0 && srcH > 0 ? pictureBox(srcW, srcH, frameW, frameH, canvas, layout.stretch) : null;
   const canvasBgUrl = (wholeFit === "image" || wholeFit === "video") && canvas?.media_id ? mediaUrl(canvas.media_id) : null;
   const fgPxW = (box.w || 0) * (frameSpec ? frameSpec.scale : 1);
   const canvasBgLayer = !canvas || !wholeFit || wholeFit === "blur" || wholeFit === "black" ? null
@@ -468,7 +470,7 @@ export const EditorStage = forwardRef<StageHandle, {
             : undefined}>
             {frameSpec && (frameSpec.bg === "blur" || (frameSpec.bg === "image" && !frameSpec.bg_image)) &&
               <video ref={bgVideo} className="dx-stage__bgvid" src={src} muted playsInline preload="auto" />}
-            <div className="dx-stage__fg" style={{ ...frameStyle, overflow: "hidden", ...(canvas?.fit === "black" ? { background: "#000" } : {}) }}>
+            <div className="dx-stage__fg" style={{ ...frameStyle, overflow: "hidden", ...(canvas?.fit === "black" || pulled ? { background: "#000" } : {}) }}>
               {canvas?.fit === "blur" && <video ref={canvasBg} className="dx-stage__bgvid" src={src} muted playsInline preload="auto" />}
               {canvasBgLayer}
               {canvasBgUrl && bgBroken === canvasBgUrl && (
@@ -478,7 +480,9 @@ export const EditorStage = forwardRef<StageHandle, {
                      style={{
                        position: "relative",
                        // the output format: the source placed like the render does it (services/dub.canvas_filter)
-                       ...(canvas ? (canvas.fit === "crop"
+                       ...(pulled ? { position: "absolute", left: pct(pulled.src.x), top: pct(pulled.src.y), width: pct(pulled.src.w),
+                                      height: pct(pulled.src.h), maxWidth: "none", maxHeight: "none", objectFit: "fill", clipPath: pulled.clip } as CSSProperties
+                         : canvas ? (canvas.fit === "crop"
                          ? { objectFit: "cover", objectPosition: `${(canvas.cut * 100).toFixed(1)}% ${(canvas.cut * 100).toFixed(1)}%` }
                          : wholeRect ? { position: "absolute", left: pct(wholeRect.x), top: pct(wholeRect.y), width: pct(wholeRect.w),
                                          height: pct(wholeRect.h),

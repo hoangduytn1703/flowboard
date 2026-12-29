@@ -5,7 +5,7 @@ import { useRef } from "react";
  * value (default: both ends and the middle). While dragging with the mouse / finger the thumb snaps to a mark that
  * is close, so "exactly 50 %" or "exactly 100 %" is easy to hit; keyboard arrows keep moving by ``step``.
  */
-export function TickRange({ min, max, step, value, onChange, every, marks, disabled, title, ariaLabel }: {
+export function TickRange({ min, max, step, value, onChange, every, marks, snap, disabled, title, ariaLabel }: {
   min: number;
   max: number;
   step: number;
@@ -15,6 +15,8 @@ export function TickRange({ min, max, step, value, onChange, every, marks, disab
   every?: number;
   /** values that get a tall tick and pull the thumb in while dragging */
   marks?: number[];
+  /** how near a mark the thumb must be to jump to it (default: 2 % of the range) */
+  snap?: number;
   disabled?: boolean;
   title?: string;
   ariaLabel?: string;
@@ -22,7 +24,7 @@ export function TickRange({ min, max, step, value, onChange, every, marks, disab
   const dragging = useRef(false);
   const span = max - min || 1;
   const majors = marks ?? [min, (min + max) / 2, max];
-  const snapTol = span * 0.02;
+  const snapTol = snap ?? span * 0.02;
   // small ticks at round multiples of ``every`` (so 0.05–0.95 still gets a tick at 10 %, 20 %, …)
   const gap = every ?? span / 10;
   const tickValues: number[] = [];

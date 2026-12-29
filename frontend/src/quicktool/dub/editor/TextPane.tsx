@@ -7,14 +7,15 @@ import { TickRange } from "../../../components/TickRange";
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
-/** Ready-made looks: text colour + box colour ("" = no box, the text gets an outline). */
-const LOOKS: { label: string; color: string; bg: string }[] = [
+/** Ready-made looks: text colour + box colour ("" = no box: with an outline, or plain when ``edge`` is false). */
+const LOOKS: { label: string; color: string; bg: string; edge?: boolean }[] = [
   { label: "Trắng / đỏ", color: "#ffffff", bg: "#e5322d" },
   { label: "Đen / vàng", color: "#141414", bg: "#ffd814" },
   { label: "Đen / trắng", color: "#141414", bg: "#ffffff" },
   { label: "Trắng / đen", color: "#ffffff", bg: "#111111" },
   { label: "Trắng viền đen", color: "#ffffff", bg: "" },
   { label: "Vàng viền đen", color: "#ffd814", bg: "" },
+  { label: "Trắng trơn, không nền không viền", color: "#ffffff", bg: "", edge: false },
 ];
 const Y_PRESETS: { label: string; y: number }[] = [{ label: "Trên", y: 0.09 }, { label: "Giữa", y: 0.5 }, { label: "Dưới", y: 0.9 }];
 const SHOW: { secs: number; label: string }[] = [
@@ -108,17 +109,22 @@ export function TextPane({ texts, selected, onSelect, onTexts, readOnly, focus, 
           <div className="dx-text__looks" role="group" aria-label="Kiểu màu có sẵn">
             {LOOKS.map((l) => (
               <button key={l.label} type="button" disabled={readOnly} title={l.label}
-                      className={`dx-text__look${cur.color === l.color && cur.bg === l.bg ? " is-on" : ""}`}
-                      style={l.bg ? { color: l.color, background: l.bg } : { color: l.color, background: "#3a3a42", textShadow: "0 0 2px #000, 0 0 2px #000" }}
-                      onClick={() => setCur({ color: l.color, bg: l.bg })}>Aa</button>
+                      className={`dx-text__look${cur.color === l.color && cur.bg === l.bg && (!!l.bg || cur.edge === (l.edge ?? true)) ? " is-on" : ""}`}
+                      style={l.bg ? { color: l.color, background: l.bg } : { color: l.color, background: "#3a3a42", textShadow: l.edge === false ? "none" : "0 0 2px #000, 0 0 2px #000" }}
+                      onClick={() => setCur({ color: l.color, bg: l.bg, ...(l.bg ? {} : { edge: l.edge ?? true }) })}>Aa</button>
             ))}
           </div>
           <div className="dx-text__colors">
             <label title="Màu chữ">Màu chữ <input type="color" value={cur.color} disabled={readOnly} onChange={(e) => setCur({ color: e.target.value }, "text-color")} /></label>
-            <label title="Có nền: một ô màu sau chữ. Không nền: chữ có viền để dễ đọc">
+            <label title="Một ô màu nằm sau chữ">
               <input type="checkbox" checked={!!cur.bg} disabled={readOnly} onChange={(e) => setCur({ bg: e.target.checked ? "#111111" : "" })} /> Nền
               {cur.bg && <input type="color" value={cur.bg} disabled={readOnly} onChange={(e) => setCur({ bg: e.target.value }, "text-bg")} />}
             </label>
+            {!cur.bg && (
+              <label title="Viền ôm quanh từng chữ cho dễ đọc — bỏ tick thì chỉ còn chữ">
+                <input type="checkbox" checked={cur.edge} disabled={readOnly} onChange={(e) => setCur({ edge: e.target.checked })} /> Viền
+              </label>
+            )}
             <span className="dx-text__biu" role="group" aria-label="Kiểu chữ">
               <button type="button" className={cur.bold ? "is-on" : ""} aria-pressed={cur.bold} disabled={readOnly} title="Chữ đậm"
                       onClick={() => setCur({ bold: !cur.bold })}><b>B</b></button>

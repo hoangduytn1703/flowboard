@@ -5,26 +5,21 @@ import {
 } from "../../../api/dub";
 import { toast } from "../../../store/toast";
 import { TickRange } from "../../../components/TickRange";
-import { canvasRect, innerCrop } from "../../../remotion/canvasGeom";
+import { pictureBox } from "../../../remotion/canvasGeom";
 import { PLATFORMS, platformOf, type PlatformKey } from "./platforms";
 
 type Rect = { x: number; y: number; w: number; h: number };
-const FULL: Rect = { x: 0, y: 0, w: 1, h: 1 };
 
 /** Where the picture goes on the output frame (fractions of the frame): ``src`` = where the whole source picture
- * would lie (larger than ``shown`` when it is cut), ``shown`` = the part that is visible — the format's fit, then the
- * decorative frame's shrink, the same steps as the render (services/dub.canvas_filter, dub_decor.frame_filter). */
+ * would lie (larger than ``shown`` when it is cut), ``shown`` = the part that is visible — the format's fit and the
+ * stretch, then the decorative frame's shrink, the same steps as the render (services/dub.canvas_filter,
+ * dub_decor.frame_filter). */
 function placed(srcW: number, srcH: number, layout: DubLayout): { src: Rect; shown: Rect } {
-  let src = FULL, shown = FULL;
-  const c = layout.canvas;
-  if (c && srcW > 0 && srcH > 0) {
-    const { w: cw, h: ch } = canvasSize(srcW, srcH, c);
-    shown = canvasRect(srcW, srcH, cw, ch, c);
-    src = shown;
-    const ic = innerCrop(srcW, srcH, c);
-    if (ic) src = { x: shown.x - (ic.x / ic.w) * shown.w, y: shown.y - (ic.y / ic.h) * shown.h, w: shown.w / ic.w, h: shown.h / ic.h };
-    if (c.fit === "crop") shown = FULL; // the picture covers the frame
-  }
+  const { w: cw, h: ch } = canvasSize(srcW, srcH, layout.canvas);
+  const { src, shown: used } = pictureBox(srcW, srcH, cw, ch, layout.canvas, layout.stretch);
+  // what goes past the frame is not seen
+  const x0 = Math.max(0, used.x), y0 = Math.max(0, used.y);
+  const shown: Rect = { x: x0, y: y0, w: Math.min(1, used.x + used.w) - x0, h: Math.min(1, used.y + used.h) - y0 };
   const f = layout.frame;
   const shrink = (r: Rect): Rect => {
     if (!f) return r;

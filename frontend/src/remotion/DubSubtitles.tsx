@@ -9,7 +9,7 @@
 // `write_sub_ass`): that one is untouched, this is the second engine.
 import { loadFont } from "@remotion/google-fonts/BeVietnamPro";
 import { AbsoluteFill, Audio, Html5Video, Img, interpolate, Loop, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
-import { canvasRect, gridCss } from "./canvasGeom";
+import { canvasRect, gridCss, pictureBox, type StretchGeomSpec } from "./canvasGeom";
 import { adjustCss, textLayerCss, textShownAt, type DubAdjustSpec, type DubTextSpec } from "./textLayer";
 
 const { fontFamily } = loadFont("normal", { weights: ["600", "700", "800"], subsets: ["latin", "vietnamese"] });
@@ -93,6 +93,8 @@ export interface DubLayoutSpec {
   texts?: DubTextSpec[];
   /** brightness / contrast / saturation of the video itself */
   adjust?: DubAdjustSpec | null;
+  /** the video itself wider / taller than its own shape (never the text or the subtitles) */
+  stretch?: StretchGeomSpec | null;
 }
 
 export type DubRemotionStyle = "rm_box" | "rm_karaoke" | "rm_outline";
@@ -224,10 +226,15 @@ export const DubSubtitles: React.FC<DubSubtitlesProps> = ({ src, width, height, 
   const whole = canvas && canvas.fit !== "crop" ? canvas.fit : null;
   const rect = whole && srcWidth && srcHeight ? canvasRect(srcWidth, srcHeight, width, height, canvas) : null;
   const pctOf = (v: number) => `${(v * 100).toFixed(3)}%`;
-  const videoBox: React.CSSProperties = rect
+  // "Giãn / thu video": the whole source at its stretched place (the frame cuts what goes past it)
+  const pulled = layout.stretch && srcWidth && srcHeight ? pictureBox(srcWidth, srcHeight, width, height, canvas, layout.stretch) : null;
+  const videoBox: React.CSSProperties = pulled
+    ? { position: "absolute", left: pctOf(pulled.src.x), top: pctOf(pulled.src.y), width: pctOf(pulled.src.w), height: pctOf(pulled.src.h),
+        maxWidth: "none", maxHeight: "none", clipPath: pulled.clip }
+    : rect
     ? { position: "absolute", left: pctOf(rect.x), top: pctOf(rect.y), width: pctOf(rect.w), height: pctOf(rect.h), objectFit: "fill" }
     : { position: "absolute", inset: 0, width: "100%", height: "100%" };
-  const fitCss: React.CSSProperties = canvas
+  const fitCss: React.CSSProperties = pulled ? { objectFit: "fill" } : canvas
     ? (canvas.fit === "crop" || (rect && canvas.inner)
       ? { objectFit: "cover", objectPosition: `${(canvas.cut ?? canvas.pos) * 100}% ${(canvas.cut ?? canvas.pos) * 100}%` }
       : rect ? {} : { objectFit: "contain" })
@@ -280,7 +287,7 @@ export const DubSubtitles: React.FC<DubSubtitlesProps> = ({ src, width, height, 
             position: "absolute", left: `${(1 - layout.frame.scale) * 50}%`, top: `${(1 - layout.frame.scale) * 50}%`,
             width: `${layout.frame.scale * 100}%`, height: `${layout.frame.scale * 100}%`, overflow: "hidden",
             boxShadow: layout.frame.border > 0 ? `0 0 0 ${Math.round(height * layout.frame.border)}px ${layout.frame.border_color}` : undefined,
-            background: canvas?.fit === "black" ? "#000" : undefined,
+            background: canvas?.fit === "black" || pulled ? "#000" : undefined,
           }}>
             {picture("fill")}
           </div>

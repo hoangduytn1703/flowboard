@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -412,7 +413,7 @@ TEXT_DEFAULTS: dict[str, dict[str, Any]] = {
 
 
 def _norm_text(raw: Any) -> Optional[dict[str, Any]]:
-    """``{role, on, text, x, y, size, color, bg, w, bold, italic, underline, secs}`` — ``size`` × the subtitle base size, ``bg`` "" = no
+    """``{role, on, text, x, y, size, color, bg, w, bold, italic, underline, edge, secs}`` — ``size`` × the subtitle base size, ``bg`` "" = no
     box (the text gets an outline), ``w`` the widest a line may be (fraction of the frame), ``secs`` 0 = the whole
     clip, else only its first seconds. An empty ``text`` is kept (the slot stays in the editor) and not drawn."""
     if not isinstance(raw, dict):
@@ -430,6 +431,7 @@ def _norm_text(raw: Any) -> Optional[dict[str, Any]]:
             "w": _num(raw, "w", 0.2, 0.96, 0.86), "bold": bool(raw.get("bold", True)),
             "weight": _num(raw, "weight", TEXT_WEIGHT_MIN, TEXT_WEIGHT_MAX, 1.0),
             "italic": bool(raw.get("italic", False)), "underline": bool(raw.get("underline", False)),
+            "edge": bool(raw.get("edge", True)),  # without a box: the outline round the letters ("Viền"), off = plain words
             "secs": _num(raw, "secs", 0.0, 3600.0, 0.0)}
 
 
@@ -492,6 +494,24 @@ def adjust_filter(adjust: Optional[dict]) -> str:
     if abs(a["contrast"] - 1.0) >= 0.005 or abs(a["saturation"] - 1.0) >= 0.005:
         parts.append(f"eq=contrast={a['contrast']:.3f}:saturation={a['saturation']:.3f}")
     return ",".join(parts)
+
+
+#: "Giãn / thu video": the video itself made wider / taller (or narrower / lower) than its own shape
+STRETCH_MIN, STRETCH_MAX = 0.5, 3.0
+
+
+def normalize_stretch(raw: Any) -> Optional[dict[str, Any]]:
+    """``{w, h, ax, ay}`` — the video's width and height × what the output format gave it, each on its own (1 =
+    untouched); None when neither is changed. ``ax`` "both" | "left" | "right" and ``ay`` "both" | "up" | "down" say
+    which way it grows (or shrinks from): the opposite edge stays where it is. Only the video: text, subtitles, blur
+    boxes and the sticker are drawn on the output frame afterwards."""
+    if not isinstance(raw, dict):
+        return None
+    w, h = _num(raw, "w", STRETCH_MIN, STRETCH_MAX, 1.0), _num(raw, "h", STRETCH_MIN, STRETCH_MAX, 1.0)
+    if abs(w - 1.0) < 0.005 and abs(h - 1.0) < 0.005:
+        return None
+    return {"w": w, "h": h, "ax": raw["ax"] if raw.get("ax") in ("left", "right") else "both",
+            "ay": raw["ay"] if raw.get("ay") in ("up", "down") else "both"}
 
 
 #: "Tốc độ": the exported video plays this much faster / slower than the source (picture and sound together, the
@@ -628,6 +648,7 @@ def normalize_layout(raw: Any) -> dict[str, Any]:
     out["w"] = None       # subtitle box width (fraction of the frame); None = automatic
     out["texts"] = []     # "🔤 Chữ": the title / second title / free text drawn on the picture
     out["adjust"] = None  # brightness / contrast / saturation of the video itself
+    out["stretch"] = None # the video itself wider / taller than its own shape
     out["speed"] = 1.0    # the export plays this much faster / slower (0.8–3)
     out["volume"] = 1.0   # the export's sound this much louder / quieter (0–3)
     out["subfont"] = None # ffmpeg subtitles: bold, outline / box thickness and colours (None = the style's own)
@@ -639,6 +660,7 @@ def normalize_layout(raw: Any) -> dict[str, Any]:
         out["subfont"] = normalize_subfont(raw.get("subfont"))
         out["texts"] = normalize_texts(raw.get("texts"))
         out["adjust"] = normalize_adjust(raw.get("adjust"))
+        out["stretch"] = normalize_stretch(raw.get("stretch"))
         out["x"] = _num(raw, "x", 0.05, 0.95, out["x"])
         out["y"] = _num(raw, "y", 0.08, 0.98, out["y"])
         out["scale"] = _num(raw, "scale", 0.5, 2.2, out["scale"])
@@ -654,7 +676,9 @@ def normalize_layout(raw: Any) -> dict[str, Any]:
 
 
 def _even(v: float) -> int:
-    return max(2, int(round(v / 2)) * 2)
+    """The nearest even size, a half going up like JavaScript's ``Math.round``: the preview works the same sizes out
+    in the browser (Python's ``round`` sends 202.5 down, so a 16:9 video in a 720 px frame came out 2 px lower)."""
+    return max(2, math.floor(v / 2 + 0.5) * 2)
 
 
 def canvas_size(width: int, height: int, layout: Optional[dict]) -> tuple[int, int]:
@@ -704,9 +728,45 @@ def canvas_rect(src_w: int, src_h: int, width: int, height: int, canvas: dict) -
     return int(fx * px) // 2 * 2, int(fy * py) // 2 * 2, w, h
 
 
+def stretched_place(src_w: int, src_h: int, width: int, height: int, canvas: Optional[dict],
+                    stretch: dict) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+    """A stretched video in the format: ``(part of the source, its place on the frame)``, both ``(x, y, w, h)``
+    pixels. The place is the one the format gives (:func:`canvas_rect`, covering for "crop", the whole frame without a
+    format) grown about the edge / centre that stays; what goes past the frame is left out of the source part, so
+    nothing outside the picture is ever scaled. Mirrored by ``remotion/canvasGeom.pictureBox``."""
+    part = (0, 0, src_w, src_h)
+    if not canvas:
+        x, y, w, h = 0.0, 0.0, float(width), float(height)
+    elif canvas.get("fit") == "crop":
+        k, cut = max(width / src_w, height / src_h), canvas.get("cut", canvas.get("pos", 0.5))
+        w, h = src_w * k, src_h * k
+        x, y = -(w - width) * cut, -(h - height) * cut
+    else:
+        part = inner_crop(src_w, src_h, canvas) or part
+        x, y, w, h = canvas_rect(src_w, src_h, width, height, canvas)
+
+    def along(pos: float, size: float, frame: int, grow: float, keep: str, p0: int, plen: int) -> tuple[int, int, int, int]:
+        a, b = max(0.0, pos), min(float(frame), pos + size)  # what shows before stretching
+        fixed = b if keep == "end" else a if keep == "start" else (a + b) / 2
+        pos, size = fixed + (pos - fixed) * grow, size * grow
+        a, b = max(0.0, pos), min(float(frame), pos + size)
+        lo = int(round(a / 2)) * 2
+        hi = frame if b >= frame - 1 else min(frame, int(round(b / 2)) * 2)
+        if hi - lo < 2:
+            lo, hi = max(0, min(lo, frame - 2)), max(0, min(lo, frame - 2)) + 2
+        s0 = 0 if lo <= pos + 1 else int(round((lo - pos) / size * plen / 2)) * 2
+        s1 = plen if hi >= pos + size - 1 else int(round((hi - pos) / size * plen / 2)) * 2
+        s0 = min(s0, plen - 2)
+        return p0 + s0, max(2, min(plen, s1) - s0), lo, hi - lo
+
+    sx, sw, dx, dw = along(x, w, width, stretch["w"], {"left": "end", "right": "start"}.get(stretch["ax"], ""), part[0], part[2])
+    sy, sh, dy, dh = along(y, h, height, stretch["h"], {"up": "end", "down": "start"}.get(stretch["ay"], ""), part[1], part[3])
+    return (sx, sy, sw, sh), (dx, dy, dw, dh)
+
+
 def canvas_filter(canvas: Optional[dict], src_w: int, src_h: int, width: int, height: int,
                   src: str = "[0:v]", out: str = "[vc]", bg_index: Optional[int] = None,
-                  fps: Optional[str] = None, bg_still: bool = False) -> str:
+                  fps: Optional[str] = None, bg_still: bool = False, stretch: Optional[dict] = None) -> str:
     """The source picture into the ``width``×``height`` format: cropped to fill (at ``pos`` along the cut axis), or
     whole (:func:`canvas_rect`) over a background — a blurred copy of itself, black, a colour, a grid, or the
     uploaded picture / video of input ``bg_index`` (that background takes the main video's frame timing, as VieDub
@@ -716,19 +776,30 @@ def canvas_filter(canvas: Optional[dict], src_w: int, src_h: int, width: int, he
     the grid, and an uploaded picture (``bg_still``): it is drawn ONCE, that one frame is repeated at ``fps`` and the
     video is laid on it. Painting the grid on every frame (drawbox + drawgrid over a scaled copy of the video) was
     the slowest thing in an export: 60 s of 720×1280 took 19.4 s of filters, drawn once 2.4 s — the same pixels
-    (measured 27/12, PSNR inf)."""
-    if not canvas:
+    (measured 27/12, PSNR inf).
+
+    ``stretch`` (:func:`normalize_stretch`) widens / heightens the video on that background; without a format, or with
+    one the video fills, what a shrunk video leaves free is black."""
+    if not canvas and not stretch:
         return ""
-    fit = canvas.get("fit", "blur")
-    ic = inner_crop(src_w, src_h, canvas)
-    if (width, height) == (src_w, src_h) and not ic and (fit == "crop" or canvas.get("scale", 1.0) >= 0.999):
-        return ""
-    if fit == "crop":
-        pos = canvas.get("cut", canvas.get("pos", 0.5))
-        return (f"{src}scale={width}:{height}:force_original_aspect_ratio=increase,"
-                f"crop={width}:{height}:(iw-{width})*{pos}:(ih-{height})*{pos},setsar=1{out}")
-    x, y, w, h = canvas_rect(src_w, src_h, width, height, canvas)
-    fg = (f"crop={ic[2]}:{ic[3]}:{ic[0]}:{ic[1]}," if ic else "") + f"scale={w}:{h},setsar=1"
+    fit = canvas.get("fit", "blur") if canvas else "black"
+    if stretch:
+        ic, (x, y, w, h) = stretched_place(src_w, src_h, width, height, canvas, stretch)
+        whole = ic == (0, 0, src_w, src_h)
+        fg = ("" if whole else f"crop={ic[2]}:{ic[3]}:{ic[0]}:{ic[1]},") + f"scale={w}:{h},setsar=1"
+        if (x, y, w, h) == (0, 0, width, height):
+            return f"{src}{fg}{out}"  # the video covers the frame: no background to draw
+        fit = "black" if fit == "crop" else fit
+    else:
+        ic = inner_crop(src_w, src_h, canvas)
+        if (width, height) == (src_w, src_h) and not ic and (fit == "crop" or canvas.get("scale", 1.0) >= 0.999):
+            return ""
+        if fit == "crop":
+            pos = canvas.get("cut", canvas.get("pos", 0.5))
+            return (f"{src}scale={width}:{height}:force_original_aspect_ratio=increase,"
+                    f"crop={width}:{height}:(iw-{width})*{pos}:(ih-{height})*{pos},setsar=1{out}")
+        x, y, w, h = canvas_rect(src_w, src_h, width, height, canvas)
+        fg = (f"crop={ic[2]}:{ic[3]}:{ic[0]}:{ic[1]}," if ic else "") + f"scale={w}:{h},setsar=1"
     if fit in ("black", "color") or (fit in CANVAS_BG_MEDIA and bg_index is None):
         color = "black" if fit == "black" else "0x" + canvas.get("color", CANVAS_DEFAULT["color"])[1:]
         return f"{src}{fg},pad={width}:{height}:{x}:{y}:color={color}{out}"
@@ -957,7 +1028,7 @@ def video_filter(ass: Path, width: int, height: int, layout: Optional[dict],
         src = "[vz]"
     if source is not None:
         fit = canvas_filter(lay["canvas"], source[0], source[1], width, height, src, "[vc]", canvas_bg_index,
-                            fps=fps, bg_still=canvas_bg_still)
+                            fps=fps, bg_still=canvas_bg_still, stretch=lay["stretch"])
         if fit:
             parts.append(fit)
             src = "[vc]"
@@ -1099,8 +1170,9 @@ def text_ass(texts: list[dict[str, Any]], width: int, height: int, total_s: floa
             styles.append(f"Style: T{i}b,Arial,{font},{box},&H000000FF,{box},{box},0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1")
         else:
             edge = "&H00000000" if _is_light(t["color"]) else "&H00FFFFFF"
+            thick = f"{max(2, font // 11) + stroke:g},1" if t.get("edge", True) else "0,0"  # outline, shadow
             styles.append(f"Style: T{i},Arial,{font},{primary},&H000000FF,{edge},&H80000000,{bold},0,100,100,0,0,1,"
-                          f"{max(2, font // 11) + stroke:g},1,5,0,0,0,1")
+                          f"{thick},5,0,0,0,1")
         if stroke > 0:  # "Độ đậm": the same words once more on top, with a stroke in their own colour
             styles.append(f"Style: T{i}s,Arial,{font},{primary},&H000000FF,{primary},&HFF000000,{bold},0,100,100,0,0,1,"
                           f"{stroke:g},0,5,0,0,0,1")
@@ -2432,7 +2504,7 @@ def audio_mix_sub(has_audio: bool, sfx_index: Optional[int]) -> tuple[str, Optio
 def has_picture_layers(job: Job) -> bool:
     lay = normalize_layout(job.layout)
     return bool(lay.get("frame") or lay.get("blurs") or lay.get("mascot") or lay.get("canvas") or lay.get("adjust")
-                or shown_texts(lay))
+                or lay.get("stretch") or shown_texts(lay))
 
 
 def render_clean_video(job: Job, dst: Path) -> Path:

@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import type { DecorPreset, DubLayout, LookPresetData } from "../../../api/dub";
 import { mediaUrl } from "../../../api/client";
-import { canvasRect, gridCss } from "../../../remotion/canvasGeom";
+import { gridCss, pictureBox } from "../../../remotion/canvasGeom";
 
 const ASPECTS: Record<string, [number, number]> = { "9:16": [9, 16], "16:9": [16, 9], "4:3": [4, 3], "3:4": [3, 4], "1:1": [1, 1], "4:5": [4, 5] };
 const SLOT_W = 64;
@@ -46,12 +46,12 @@ export function LookThumb({ preset, width = SLOT_W }: { preset: DecorPreset; wid
   }
 
   // where the video lies (source assumed 16:9 — most clips; "crop" covers the frame)
-  const vr = c ? canvasRect(1920, 1080, outW, outH, c) : { x: 0, y: 0, w: 1, h: 1 };
+  const vr = pictureBox(1920, 1080, outW, outH, c, layout.stretch).shown;
   const f = layout.frame ?? null;
   const m = f ? (1 - f.scale) / 2 : 0;
   const k = f ? f.scale : 1;
   const video = { x: m + k * vr.x, y: m + k * vr.y, w: k * vr.w, h: k * vr.h };
-  const clip = c?.fit === "crop" && !f;
+  const clip = c?.fit === "crop" && !f && !layout.stretch;
 
   const frameBg: CSSProperties | null = !f ? null
     : f.bg === "color" ? { background: f.color }

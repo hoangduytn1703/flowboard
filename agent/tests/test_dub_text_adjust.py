@@ -48,7 +48,7 @@ def test_text_layers_are_kept_in_shape():
     ]})
     a, b, c, d = lay["texts"]
     assert a == {"role": "title", "on": True, "text": "Xin chào\nbạn", "x": 0.98, "y": 0.03, "size": 4.0, "color": "#ffffff",
-                 "bg": "#e5322d", "w": 0.86, "bold": True, "weight": 1.0, "italic": False, "underline": False, "secs": 0.0}
+                 "bg": "#e5322d", "w": 0.86, "bold": True, "weight": 1.0, "italic": False, "underline": False, "edge": True, "secs": 0.0}
     assert b["role"] == "text" and b["on"] is False          # only one title
     assert c["role"] == "subtitle" and c["text"] == ""        # an empty slot stays in the editor…
     assert d["role"] == "text" and d["bg"] == "" and d["secs"] == 3.0
@@ -356,3 +356,16 @@ def test_bold_can_be_lighter_or_heavier():
     assert [e.split(",")[3] for e in events] == ["T0b", "T0", "T0s"]      # the box, the words, the heavier stroke on top
     styles, events = dub.text_ass([mk()], 720, 1280, 5.0)
     assert len(styles) == 2 and len(events) == 2
+
+
+def test_the_outline_of_a_title_can_be_switched_off_and_a_template_keeps_it():
+    title = {"role": "title", "text": "Xin chào", "bg": "", "edge": False}
+    line = lambda **kw: dub.text_ass(dub.normalize_texts([{**title, **kw}]), 720, 1280, 5)[0][0]  # noqa: E731
+    assert line().endswith(",0,100,100,0,0,1,0,0,5,0,0,0,1")  # no outline, no shadow
+    assert not line(edge=True).endswith(",1,0,0,5,0,0,0,1")
+    heavy = dub.text_ass(dub.normalize_texts([{**title, "weight": 2}]), 720, 1280, 5)[0]
+    assert ",1,0,0,5," in heavy[0] and len(heavy) == 2  # "Độ đậm" still thickens the letters in their own colour
+    look = dub.normalize_look_preset({"layout": {"texts": [title, {"role": "subtitle", "text": "b", "bg": "", "edge": False}]}})
+    assert [t["edge"] for t in look["layout"]["texts"]] == [False, False]
+    carried = dub.carry_texts(dub.Job(id="e1", url=None, source_media_id="m"), look["layout"])["texts"]
+    assert all(t["edge"] is False for t in carried)

@@ -112,7 +112,9 @@ def build_spec(*, src: Path, out: Path, cues: list[tuple], layout: dict[str, Any
                        "canvas": layout.get("canvas") or None,
                        # "🔤 Chữ" (only the layers that are drawn) + brightness / contrast / saturation of the video
                        "texts": [x for x in (layout.get("texts") or []) if x.get("on") and str(x.get("text") or "").strip()],
-                       "adjust": layout.get("adjust") or None},
+                       "adjust": layout.get("adjust") or None,
+                       # the video itself wider / taller (never the text, the subtitles or the sticker)
+                       "stretch": layout.get("stretch") or None},
             "style": style,
             "muted": False,
             "highlights": highlights,

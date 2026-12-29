@@ -41,8 +41,10 @@ function summary(p: DecorPreset): string {
   const c = d.layout?.canvas;
   const bg = c && c.fit !== "crop" && c.fit !== "blur" && c.fit !== "black"
     ? `nền ${c.fit === "grid" ? "lưới" : c.fit === "color" ? "màu" : c.fit === "video" ? "video" : "ảnh"}` : "";
+  const st = d.layout?.stretch;
+  const pulled = [st && st.h !== 1 ? `giãn dọc ${Math.round(st.h * 100)}%` : "", st && st.w !== 1 ? `giãn ngang ${Math.round(st.w * 100)}%` : ""];
   const blurs = d.layout?.blurs?.length ?? (d.layout?.blur ? 1 : 0);
-  return [c ? `khung ${c.aspect}` : "", bg, blurs ? `${blurs} vùng mờ` : "", d.layout?.frame ? "khung trang trí" : "",
+  return [c ? `khung ${c.aspect}` : "", bg, ...pulled, blurs ? `${blurs} vùng mờ` : "", d.layout?.frame ? "khung trang trí" : "",
           d.layout?.mascot?.media_id ? "nhân vật" : "", d.highlights?.on ? "nhấn chữ" : "", d.engine === "remotion" ? "phụ đề đẹp" : "",
           p.uses ? `dùng ${p.uses} lần` : ""].filter(Boolean).join(" · ");
 }
@@ -193,7 +195,7 @@ export function LookPresets({ jobId, current, readOnly, onApply }: {
   return (
     <div className="dx-presets" ref={box}>
       <button type="button" className={`qt-btn qt-btn--small${open ? " is-on" : ""}`} onClick={() => setOpen((o) => !o)}
-              aria-expanded={open} title="Template: lưu kiểu phụ đề / vùng mờ / khung xuất / khung / nhân vật / nhấn chữ của clip này, dùng lại cho clip khác">
+              aria-expanded={open} title="Template: lưu kiểu phụ đề / vùng mờ / khung xuất / giãn video / khung / nhân vật / nhấn chữ của clip này, dùng lại cho clip khác">
         ★ Template
       </button>
       {open && (
@@ -204,7 +206,7 @@ export function LookPresets({ jobId, current, readOnly, onApply }: {
               {applied ? "★ Lưu template…" : "★ Lưu template mới"}
             </button>
           </div>
-          <p className="dx-presets__tip">Template = vị trí / cỡ / kiểu phụ đề, vùng mờ, khung xuất + nền, khung trang trí, nhân vật / logo, nhấn chữ
+          <p className="dx-presets__tip">Template = vị trí / cỡ / kiểu phụ đề, vùng mờ, khung xuất + nền, giãn / thu video, khung trang trí, nhân vật / logo, nhấn chữ
             (chữ và mốc giờ của từng clip thì không). <b>Áp dụng</b> rồi bấm Xuất lại video. Bấm <b>☆</b> để ghim lên đầu, <b>⋯</b> để đổi tên,
             cập nhật, đặt mặc định cho video mới.</p>
           {applied && <p className="dx-presets__now">Clip này đang theo template <b>{applied.name}</b> — chỉnh xong bấm "★ Lưu template…" để cập nhật nó.</p>}
